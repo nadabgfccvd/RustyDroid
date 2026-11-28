@@ -839,21 +839,39 @@ impl Runtime {
                     .and_then(|v| usize::try_from(v).ok())
                     .ok_or_else(|| RdError::new("NATIVE_OOM", "calloc overflow"))?;
                 let p = self.allocate(n)?;
-                self.write(p, &vec![0; n])?;
+                // Chunk zeroing so allocations > 16 MiB (up to ARENA_SIZE)
+                // stay within self.write's 16 MiB single-transfer limit.
+                const ZERO_CHUNK: usize = 4 * 1024 * 1024;
+                let zeros = vec![0u8; n.min(ZERO_CHUNK)];
+                let mut off = 0usize;
+                while off < n {
+                    let take = (n - off).min(zeros.len());
+                    self.write(p + off as u64, &zeros[..take])?;
+                    off += take;
+                }
                 p
             }
-            "free" | "__cxa_finalize" => 0,
+            "free" => {
+                if a[0] != 0 {
+                    self.sizes.remove(&a[0]);
+                }
+                0
+            }
+            "__cxa_finalize" => 0,
             "memcpy" | "memmove" | "__memcpy_chk" | "__memmove_chk" => {
-                let n = usize::try_from(a[2]).map_err(ioerr)?;
                 if name.ends_with("_chk") && a[2] > a[3] {
                     return Err(RdError::new("NATIVE_ABORT", "fortify bounds failure"));
                 }
+                let n = usize::try_from(a[2]).map_err(ioerr)?;
                 let b = self.read(a[1], n)?;
                 self.write(a[0], &b)?;
                 a[0]
             }
             "memset" | "__memset_chk" => {
-                if a[2] > 16 * 1024 * 1024 || name.ends_with("_chk") && a[2] > a[3] {
+                if name.ends_with("_chk") && a[2] > a[3] {
+                    return Err(RdError::new("NATIVE_ABORT", "fortify memset bounds"));
+                }
+                if a[2] > 16 * 1024 * 1024 {
                     return Err(RdError::new("NATIVE_MEMORY", "memset bounds exceeded"));
                 }
                 self.write(a[0], &vec![a[1] as u8; a[2] as usize])?;
@@ -1096,20 +1114,34 @@ impl Runtime {
             "realloc" => {
                 let req = usize::try_from(a[1])
                     .map_err(|_| RdError::new("NATIVE_OOM", "realloc overflow"))?;
-                let old = if a[0] == 0 {
+                if req == 0 {
+                    if a[0] != 0 {
+                        self.sizes.remove(&a[0]);
+                    }
                     0
                 } else {
-                    *self.sizes.get(&a[0]).ok_or_else(|| {
-                        RdError::new("NATIVE_MEMORY", "realloc of unknown pointer")
-                    })?
-                };
-                let p = self.allocate(req)?;
-                let n = old.min(req);
-                if n > 0 {
-                    let b = self.read(a[0], n)?;
-                    self.write(p, &b)?;
+                    let old = if a[0] == 0 {
+                        0
+                    } else {
+                        *self.sizes.get(&a[0]).ok_or_else(|| {
+                            RdError::new("NATIVE_MEMORY", "realloc of unknown pointer")
+                        })?
+                    };
+                    let p = self.allocate(req)?;
+                    let n = old.min(req);
+                    const COPY_CHUNK: usize = 4 * 1024 * 1024;
+                    let mut off = 0usize;
+                    while off < n {
+                        let take = (n - off).min(COPY_CHUNK);
+                        let b = self.read(a[0] + off as u64, take)?;
+                        self.write(p + off as u64, &b)?;
+                        off += take;
+                    }
+                    if a[0] != 0 {
+                        self.sizes.remove(&a[0]);
+                    }
+                    p
                 }
-                p
             }
             // Deterministic virtual resource limits (RLIMIT_* are per-process).
             "getrlimit" => {
@@ -2536,6 +2568,53 @@ for raw in sys.stdin:
             !rt.is_loaded("libbadinit.so"),
             "failed Runtime::load must roll back library registration"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn free_realloc_and_memset_chk_semantics() -> Result<()> {
+        let mut rt = mock_runtime(Abi::X86_64)?;
+        let mk = |args: Vec<u64>| Trap {
+            slot: 0,
+            args,
+            fp: Vec::new(),
+            sp: 0x6000_0100,
+        };
+        let p = rt.libc("calloc", &mk(vec![4, 8, 0, 0, 0, 0]))?.bits;
+        assert_ne!(p, 0);
+        assert_eq!(rt.read(p, 32)?, vec![0u8; 32]);
+        rt.write(p, b"ABCD")?;
+
+        // realloc grows and invalidates the old pointer.
+        let p2 = rt.libc("realloc", &mk(vec![p, 64, 0, 0, 0, 0]))?.bits;
+        assert_ne!(p2, 0);
+        assert_eq!(rt.read(p2, 4)?, b"ABCD");
+        assert!(matches!(
+            rt.libc("realloc", &mk(vec![p, 32, 0, 0, 0, 0])),
+            Err(ref e) if e.code == "NATIVE_MEMORY"
+        ));
+
+        // realloc(p2, 0) frees p2 and returns NULL; subsequent realloc rejects it.
+        assert_eq!(rt.libc("realloc", &mk(vec![p2, 0, 0, 0, 0, 0]))?.bits, 0);
+        assert!(matches!(
+            rt.libc("realloc", &mk(vec![p2, 16, 0, 0, 0, 0])),
+            Err(ref e) if e.code == "NATIVE_MEMORY"
+        ));
+
+        // free removes tracking so realloc after free fails closed.
+        let p3 = rt.libc("malloc", &mk(vec![16, 0, 0, 0, 0, 0]))?.bits;
+        assert_eq!(rt.libc("free", &mk(vec![p3, 0, 0, 0, 0, 0]))?.bits, 0);
+        assert!(matches!(
+            rt.libc("realloc", &mk(vec![p3, 32, 0, 0, 0, 0])),
+            Err(ref e) if e.code == "NATIVE_MEMORY"
+        ));
+
+        // __memset_chk aborts with NATIVE_ABORT on fortify bounds violation.
+        let buf = rt.allocate(16)?;
+        assert!(matches!(
+            rt.libc("__memset_chk", &mk(vec![buf, 0x41, 16, 8, 0, 0])),
+            Err(ref e) if e.code == "NATIVE_ABORT"
+        ));
         Ok(())
     }
 }

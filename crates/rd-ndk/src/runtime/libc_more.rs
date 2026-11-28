@@ -797,8 +797,11 @@ impl Runtime {
             // Destrutores TLS não rodam neste shim (um único thread de guest).
             "__cxa_thread_atexit_impl" => int_ret(0),
             "pthread_attr_init" => {
+                // Bionic sizeof(pthread_attr_t): 40 bytes on LP32 (armeabi-v7a),
+                // 56 bytes on LP64 (arm64-v8a / x86_64).
                 if a[0] != 0 {
-                    self.write(a[0], &[0u8; 64])?;
+                    let sz = if self.abi == Abi::Arm { 40 } else { 56 };
+                    self.write(a[0], &vec![0u8; sz])?;
                 }
                 int_ret(0)
             }
@@ -809,32 +812,54 @@ impl Runtime {
             | "pthread_condattr_destroy"
             | "pthread_condattr_setclock" => int_ret(0),
             "sigemptyset" => {
-                self.write(a[0], &0u64.to_le_bytes())?;
+                if self.abi == Abi::Arm {
+                    self.write(a[0], &0u32.to_le_bytes())?;
+                } else {
+                    self.write(a[0], &0u64.to_le_bytes())?;
+                }
                 int_ret(0)
             }
             "sigfillset" => {
-                self.write(a[0], &u64::MAX.to_le_bytes())?;
+                if self.abi == Abi::Arm {
+                    self.write(a[0], &u32::MAX.to_le_bytes())?;
+                } else {
+                    self.write(a[0], &u64::MAX.to_le_bytes())?;
+                }
                 int_ret(0)
             }
             "sigaddset" | "sigdelset" | "sigismember" => {
-                // sigset_t de 64 bits; sinais válidos 1..=64.
+                // Bionic sigset_t: 4 bytes (signals 1..=32) on LP32, 8 bytes (1..=64) on LP64.
+                let max_sig: u32 = if self.abi == Abi::Arm { 32 } else { 64 };
                 let sig = a[1] as u32;
-                if !(1..=64).contains(&sig) {
+                if !(1..=max_sig).contains(&sig) {
                     self.set_errno(EINVAL)?;
                     return Ok(int_ret(-1));
                 }
                 let bit = 1u64 << (sig - 1);
-                let set_bytes = self.read(a[0], 8)?;
-                let mut set = u64::from_le_bytes(set_bytes.try_into().unwrap_or([0; 8]));
+                let mut set = if self.abi == Abi::Arm {
+                    let b = self.read(a[0], 4)?;
+                    u64::from(u32::from_le_bytes(b.try_into().unwrap_or([0; 4])))
+                } else {
+                    let b = self.read(a[0], 8)?;
+                    u64::from_le_bytes(b.try_into().unwrap_or([0; 8]))
+                };
                 match name {
                     "sigaddset" => {
                         set |= bit;
-                        self.write(a[0], &set.to_le_bytes())?;
+                        if self.abi == Abi::Arm {
+                            self.write(a[0], &(set as u32).to_le_bytes())?;
+                        } else {
+                            self.write(a[0], &set.to_le_bytes())?;
+                        }
                         int_ret(0)
                     }
                     "sigdelset" => {
                         set &= !bit;
-                        self.write(a[0], &set.to_le_bytes())?;
+                        if self.abi == Abi::Arm {
+                            self.write(a[0], &(set as u32).to_le_bytes())?;
+                        } else {
+                            self.write(a[0], &set.to_le_bytes())?;
+                        }
                         int_ret(0)
                     }
                     _ => int_ret(i64::from(set & bit != 0)),
@@ -843,14 +868,19 @@ impl Runtime {
             "sigprocmask" | "pthread_sigmask" => {
                 // (how, set, oldset): nenhum sinal é bloqueado de fato.
                 if a[2] != 0 {
-                    self.write(a[2], &0u64.to_le_bytes())?;
+                    if self.abi == Abi::Arm {
+                        self.write(a[2], &0u32.to_le_bytes())?;
+                    } else {
+                        self.write(a[2], &0u64.to_le_bytes())?;
+                    }
                 }
                 int_ret(0)
             }
             "sigaction" => {
-                // struct sigaction de 32 bytes (bionic, arm64/x86_64). Sem tratador instalado.
+                // Bionic sizeof(struct sigaction): 16 bytes on LP32, 32 bytes on LP64.
                 if a[2] != 0 {
-                    self.write(a[2], &[0u8; 32])?;
+                    let sz = if self.abi == Abi::Arm { 16 } else { 32 };
+                    self.write(a[2], &vec![0u8; sz])?;
                 }
                 int_ret(0)
             }
@@ -1137,13 +1167,20 @@ impl Runtime {
             "__strncat_chk" => {
                 // (dst, src, n, dstlen)
                 let dst_len = self.c_string(a[0])?.len() as u64;
-                let src = self.c_string_bounded(a[1], a[2] as usize)?;
-                if dst_len + src.len() as u64 + 1 > a[3] {
+                let n = usize::try_from(a[2]).unwrap_or(usize::MAX);
+                let src = self.c_string_bounded(a[1], n)?;
+                let needed = dst_len
+                    .checked_add(src.len() as u64)
+                    .and_then(|v| v.checked_add(1));
+                if needed.is_none_or(|v| v > a[3]) {
                     return Err(RdError::new("NATIVE_ABORT", "__strncat_chk: dstlen"));
                 }
                 let mut out = src;
                 out.push(0);
-                self.write(a[0] + dst_len, &out)?;
+                let target = a[0].checked_add(dst_len).ok_or_else(|| {
+                    RdError::new("NATIVE_MEMORY", "__strncat_chk: address overflow")
+                })?;
+                self.write(target, &out)?;
                 Some(Return {
                     bits: a[0],
                     fp_bits: None,
@@ -1576,5 +1613,56 @@ mod tests {
         rt.write(dst, b"hi:\0").unwrap();
         assert_eq!(call(&mut rt, "strncat", &[dst, edge, 3]).bits, dst);
         assert_eq!(rt.c_string(dst).unwrap(), b"hi:AbC");
+    }
+
+    #[test]
+    fn arm32_pthread_attr_and_sigset_respect_lp32_sizes() {
+        let mut rt =
+            super::super::p0_242_255_tests::mock_runtime(Abi::Arm).expect("arm mock runtime");
+
+        // pthread_attr_t is 40 bytes on ARM32; trailing canary at +40 must survive.
+        let mut attr_buf = [0x5Au8; 64];
+        attr_buf[40..44].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let attr = rt.alloc_bytes(&attr_buf).unwrap();
+        assert_eq!(call(&mut rt, "pthread_attr_init", &[attr]).bits, 0);
+        assert_eq!(rt.read(attr, 40).unwrap(), vec![0u8; 40]);
+        assert_eq!(
+            rt.read(attr + 40, 4).unwrap(),
+            vec![0xDE, 0xAD, 0xBE, 0xEF],
+            "LP32 pthread_attr_init must not overwrite past 40 bytes"
+        );
+
+        // sigset_t is 4 bytes on ARM32; trailing canary at +4 must survive.
+        let sigset = rt
+            .alloc_bytes(&[0u8, 0, 0, 0, 0xCA, 0xFE, 0xBA, 0xBE])
+            .unwrap();
+        assert_eq!(call(&mut rt, "sigfillset", &[sigset]).bits, 0);
+        assert_eq!(rt.read(sigset, 4).unwrap(), u32::MAX.to_le_bytes());
+        assert_eq!(
+            rt.read(sigset + 4, 4).unwrap(),
+            vec![0xCA, 0xFE, 0xBA, 0xBE],
+            "LP32 sigfillset must not overwrite past 4 bytes"
+        );
+        assert_eq!(call(&mut rt, "sigemptyset", &[sigset]).bits, 0);
+        assert_eq!(call(&mut rt, "sigaddset", &[sigset, 15]).bits, 0);
+        assert_eq!(call(&mut rt, "sigismember", &[sigset, 15]).bits, 1);
+        assert_eq!(
+            call(&mut rt, "sigaddset", &[sigset, 33]).bits as i64,
+            -1,
+            "signal 33 is out of range for 32-bit sigset_t"
+        );
+        assert_eq!(
+            rt.read(sigset + 4, 4).unwrap(),
+            vec![0xCA, 0xFE, 0xBA, 0xBE],
+            "LP32 sigaddset must not overwrite past 4 bytes"
+        );
+
+        // struct sigaction is 16 bytes on ARM32; trailing canary at +16 must survive.
+        let mut sa_buf = [0x33u8; 32];
+        sa_buf[16..20].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        let sa = rt.alloc_bytes(&sa_buf).unwrap();
+        assert_eq!(call(&mut rt, "sigaction", &[15, 0, sa]).bits, 0);
+        assert_eq!(rt.read(sa, 16).unwrap(), vec![0u8; 16]);
+        assert_eq!(rt.read(sa + 16, 4).unwrap(), vec![0x11, 0x22, 0x33, 0x44]);
     }
 }

@@ -544,8 +544,10 @@ aplicadas contra o estado simulado do dispositivo (ver S24). Por isso `work` seg
   (`Engine::set_vfs`) guarda agora duas coisas:
   - o arquivo cifrado em `files/rd_encrypted/<nome em hex>.enc`, em formato de texto (`RDENC1`, uma linha por
     valor com IV e `ciphertext||tag` em hex), regravado a cada `commit`/`apply` e na criação;
-  - a chave do AndroidKeyStore em `files/rd_keystore/<alias em hex>.key`, gravada em `generateKey` e apagada
-    em `deleteEntry`.
+  - a chave do AndroidKeyStore no armazenamento host-only do VFS da sessão (`jfile::write_keystore_key`,
+    fora de `files/` e inacessível ao guest), gravada em `generateKey` e apagada em `deleteEntry` (no S20
+    original ficava em `files/rd_keystore/<alias em hex>.key`; foi movida para o armazenamento host-only para
+    impedir leitura pelo guest).
 - **Recarga**: `create` recarrega a chave e o arquivo do VFS quando a Engine não os tem em memória.
   `containsAlias`, `getKey`, `Cipher.init` e `doFinal` também recarregam a chave. A leitura de valor não
   recarrega: uma chave removida da memória continua falhando fechado.

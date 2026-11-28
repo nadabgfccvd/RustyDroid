@@ -15,10 +15,11 @@
 //! - Persistência entre sessões (VFS app-private, `Engine::set_vfs`): cada
 //!   arquivo cifrado vai para `files/rd_encrypted/<nome em hex>.enc` a cada
 //!   `commit`/`apply` e na criação, e é recarregado por `create` em outra
-//!   Engine com o mesmo VFS. As chaves do AndroidKeyStore vão para
-//!   `files/rd_keystore/` (`jkeystore.rs`). Desvios: o material da chave fica
-//!   em claro no VFS, sem hardware (TEE/StrongBox), e o formato do arquivo é
-//!   próprio, não o do Tink. Arquivo corrompido falha fechado (GSE).
+//!   Engine com o mesmo VFS. As chaves do AndroidKeyStore ficam no
+//!   armazenamento host-only do VFS da sessão (`jkeystore.rs` /
+//!   `jfile::write_keystore_key`, inacessível ao guest por `FileInputStream`).
+//!   Desvios: sem hardware (TEE/StrongBox), e o formato do arquivo é próprio,
+//!   não o do Tink. Arquivo corrompido falha fechado (GSE).
 //! - `create` é interceptado mesmo com o DEX da biblioteca presente: o
 //!   caminho Tink exige JCA/keyset fora do modelo.
 //! - A biblioteca tem um único esquema por parâmetro (AES256_SIV para chave,

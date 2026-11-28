@@ -281,6 +281,77 @@ impl Policy {
     }
 }
 
+/// Platform-specific `O_NOFOLLOW` bit for `OpenOptionsExt::custom_flags`.
+/// On Linux/Android, `O_NOFOLLOW` varies by architecture (`0o100000` on
+/// ARM/ARM64/PowerPC where `0o400000` is `O_DIRECT`, vs `0o400000` on
+/// x86/x86_64/RISC-V).
+#[cfg(unix)]
+const fn o_nofollow_flag() -> Option<i32> {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    {
+        Some(0x1_0000)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    ))]
+    {
+        Some(0x2_0000)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        Some(0x0_0100)
+    }
+    #[cfg(not(any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64"
+            )
+        ),
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        None
+    }
+}
+
 /// issue #67: escreve SEM seguir symlink no último componente.
 ///
 /// A checagem em `check_write_path` acontece ANTES da escrita; entre as duas,
@@ -291,17 +362,12 @@ fn write_no_follow(path: &Path, data: &[u8]) -> Result<(), RdError> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).truncate(true);
-    // O_NOFOLLOW: 0x20000 (Linux/Android) · 0x100 (Darwin). Demais unixes
-    // ficam só com O_EXCL (POSIX: `open(O_CREAT|O_EXCL)` nunca segue link).
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x2_0000);
-    }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x0_0100);
+        if let Some(flag) = o_nofollow_flag() {
+            opts.custom_flags(flag);
+        }
     }
     let io_err = |e: std::io::Error| {
         RdError::new(
@@ -353,6 +419,8 @@ pub struct InstalledApp {
     pub source_path: Option<PathBuf>,
     /// ADR 009 content fingerprint, once known.
     pub snapshot_key: Option<String>,
+    /// Policy ceiling captured at install time for lazy materialization checks.
+    pub(crate) max_apk_bytes: u64,
     pub perms: PermissionEngine,
 }
 
@@ -374,15 +442,25 @@ impl InstalledApp {
             )
         })?;
         let t0 = std::time::Instant::now();
-        let bytes = std::fs::read(&path).map_err(|e| {
+        let meta = std::fs::metadata(&path).map_err(|e| {
             RdError::new(
                 "IO_ERROR",
-                format!("lendo {}: {e}", path.display()),
+                format!("metadados de {}: {e}", path.display()),
                 MODULE_ID,
             )
         })?;
-        let apk =
-            Apk::from_bytes(bytes).map_err(|e| RdError::new(&e.code, &e.cause, &e.module_id))?;
+        if meta.len() > self.max_apk_bytes {
+            return Err(agent_error(
+                "APK_TOO_LARGE",
+                format!(
+                    "APK tem {} bytes; o teto é {} (RD_MCP_MAX_APK_MB)",
+                    meta.len(),
+                    self.max_apk_bytes
+                ),
+                Some("use um APK menor ou eleve RD_MCP_MAX_APK_MB no processo do servidor"),
+            ));
+        }
+        let apk = Apk::open(&path).map_err(|e| RdError::new(&e.code, &e.cause, &e.module_id))?;
         phase("lazy_apk_load", t0);
         let arc = std::sync::Arc::new(apk);
         self.apk = Some(arc.clone());
@@ -1577,6 +1655,7 @@ impl AgentSession {
             shared: Some(shared),
             source_path: Some(apk_file.clone()),
             snapshot_key: None,
+            max_apk_bytes: self.policy.max_apk_bytes,
             perms,
         };
         match self.installed.iter().position(|a| a.package == package) {

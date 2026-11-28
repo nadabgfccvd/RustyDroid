@@ -216,3 +216,32 @@ fn guest_written_db_image_is_not_deserialized() {
         other => panic!("expected SQLiteDatabaseCorruptException, got {other:?}"),
     }
 }
+
+#[test]
+fn unsafe_pragmas_and_open_db_cap_are_enforced() {
+    let mut vm = engine_of(&DexBuilder::new());
+    let db = open_memory_db(&mut vm);
+    for pragma in [
+        "PRAGMA max_page_count = 10000000",
+        "PRAGMA cache_size = 999999",
+        "PRAGMA mmap_size = 1073741824",
+        "PRAGMA temp_store_directory = '/tmp'",
+        "PRAGMA soft_heap_limit = 0",
+    ] {
+        assert!(
+            exec(&mut vm, db, pragma).is_err(),
+            "{pragma} must be denied by authorizer"
+        );
+    }
+
+    // Opening > 32 distinct in-memory DBs in one engine must be capped.
+    let mut hit_limit = false;
+    for _ in 0..40 {
+        let extra = open_memory_db(&mut vm);
+        if exec(&mut vm, extra, "SELECT 1").is_err() {
+            hit_limit = true;
+            break;
+        }
+    }
+    assert!(hit_limit, "open SQLite DB count cap must trigger");
+}
