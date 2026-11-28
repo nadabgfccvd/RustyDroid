@@ -1177,9 +1177,9 @@ impl Runtime {
                 }
                 let mut out = src;
                 out.push(0);
-                let target = a[0].checked_add(dst_len).ok_or_else(|| {
-                    RdError::new("NATIVE_MEMORY", "__strncat_chk: overflow")
-                })?;
+                let target = a[0]
+                    .checked_add(dst_len)
+                    .ok_or_else(|| RdError::new("NATIVE_MEMORY", "__strncat_chk: overflow"))?;
                 self.write(target, &out)?;
                 Some(Return {
                     bits: a[0],

@@ -1566,10 +1566,10 @@ mod tests {
     fn get_instance(vm: &mut Engine, cls: &str, alg: &str) -> ObjRef {
         let a = jstr(vm, alg);
         let sig = "(Ljava/lang/String;)Ljava/lang/Object;";
-        match static_intrinsic(vm, cls, "getInstance", sig, &[a])
+        let val = static_intrinsic(vm, cls, "getInstance", sig, &[a])
             .unwrap()
-            .unwrap()
-        {
+            .unwrap();
+        match val {
             Value::Obj(r) => r,
             other => panic!("expected ObjRef for {cls}, got {other:?}"),
         }
@@ -1627,18 +1627,15 @@ mod tests {
             &[raw.clone(), Value::Int(-1), Value::Int(2), aes.clone()],
         );
         assert!(res_neg.is_err());
+        let max = Value::Int(i32::MAX);
+        let ovf_args = [raw.clone(), max, Value::Int(4), aes.clone()];
         let res_ovf = instance_intrinsic(
             &mut vm,
             SECRET_KEY_SPEC,
             "<init>",
             "([BIILjava/lang/String;)V",
             sk,
-            &[
-                raw.clone(),
-                Value::Int(i32::MAX),
-                Value::Int(4),
-                aes.clone(),
-            ],
+            &ovf_args,
         );
         assert!(res_ovf.is_err());
         // Valid 16-byte AES key.
