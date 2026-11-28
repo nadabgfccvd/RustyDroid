@@ -1690,21 +1690,11 @@ mod tests {
         )
         .unwrap();
         let ct = byte_array(&mut vm, b"forged").unwrap();
-        let err = instance_intrinsic(
-            &mut vm,
-            CIPHER,
-            "doFinal",
-            "([B)[B",
-            cipher,
-            &[ct],
-        )
-        .expect_err("0-bit GCM tag must fail");
+        let err = instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", cipher, &[ct])
+            .expect_err("0-bit GCM tag must fail");
         match err {
             VmExit::Exception(t) => {
-                assert_eq!(
-                    t.class,
-                    "Ljava/security/InvalidAlgorithmParameterException;"
-                );
+                assert_eq!(t.class, "Ljava/security/InvalidAlgorithmParameterException;");
             }
             other => panic!("expected InvalidAlgorithmParameterException, got {other:?}"),
         }
@@ -1716,15 +1706,7 @@ mod tests {
             .heap
             .alloc_instance(iv_cls.to_string(), Vec::new())
             .unwrap();
-        instance_intrinsic(
-            &mut vm,
-            iv_cls,
-            "<init>",
-            "([B)V",
-            iv_spec,
-            &[iv4],
-        )
-        .unwrap();
+        instance_intrinsic(&mut vm, iv_cls, "<init>", "([B)V", iv_spec, &[iv4]).unwrap();
         let cbc = get_instance(&mut vm, CIPHER, "AES/CBC/PKCS5Padding");
         instance_intrinsic(
             &mut vm,
@@ -1736,14 +1718,7 @@ mod tests {
         )
         .unwrap();
         let pt = byte_array(&mut vm, b"hello").unwrap();
-        let res_cbc = instance_intrinsic(
-            &mut vm,
-            CIPHER,
-            "doFinal",
-            "([B)[B",
-            cbc,
-            &[pt],
-        );
+        let res_cbc = instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", cbc, &[pt]);
         assert!(res_cbc.is_err());
     }
 
@@ -1752,15 +1727,7 @@ mod tests {
         let mut vm = Engine::new(vec![], crate::VmConfig::default());
         let md = get_instance(&mut vm, MESSAGE_DIGEST, "SHA-256");
         let a = byte_array(&mut vm, b"ab").unwrap();
-        instance_intrinsic(
-            &mut vm,
-            MESSAGE_DIGEST,
-            "update",
-            "([B)V",
-            md,
-            &[a],
-        )
-        .unwrap();
+        instance_intrinsic(&mut vm, MESSAGE_DIGEST, "update", "([B)V", md, &[a]).unwrap();
         let Value::Obj(cloned) = instance_intrinsic(
             &mut vm,
             MESSAGE_DIGEST,
@@ -1776,35 +1743,13 @@ mod tests {
         };
         assert_ne!(md, cloned);
         let c = byte_array(&mut vm, b"c").unwrap();
-        instance_intrinsic(
-            &mut vm,
-            MESSAGE_DIGEST,
-            "update",
-            "([B)V",
-            cloned,
-            &[c],
-        )
-        .unwrap();
-        let d_orig = instance_intrinsic(
-            &mut vm,
-            MESSAGE_DIGEST,
-            "digest",
-            "()[B",
-            md,
-            &[],
-        )
-        .unwrap()
-        .unwrap();
-        let d_clone = instance_intrinsic(
-            &mut vm,
-            MESSAGE_DIGEST,
-            "digest",
-            "()[B",
-            cloned,
-            &[],
-        )
-        .unwrap()
-        .unwrap();
+        instance_intrinsic(&mut vm, MESSAGE_DIGEST, "update", "([B)V", cloned, &[c]).unwrap();
+        let d_orig = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", md, &[])
+            .unwrap()
+            .unwrap();
+        let d_clone = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", cloned, &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(bytes_of(&vm, &d_orig), sha256(b"ab"));
         assert_eq!(bytes_of(&vm, &d_clone), sha256(b"abc"));
     }
