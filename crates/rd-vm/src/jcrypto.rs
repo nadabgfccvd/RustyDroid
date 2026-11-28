@@ -1691,7 +1691,10 @@ mod tests {
             .expect_err("0-bit GCM tag must fail");
         match err {
             VmExit::Exception(t) => {
-                assert_eq!(t.class, "Ljava/security/InvalidAlgorithmParameterException;");
+                assert_eq!(
+                    t.class,
+                    "Ljava/security/InvalidAlgorithmParameterException;"
+                );
             }
             other => panic!("expected InvalidAlgorithmParameterException, got {other:?}"),
         }
@@ -1734,8 +1737,7 @@ mod tests {
             &[],
         )
         .unwrap()
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected cloned MessageDigest");
         };
         assert_ne!(md, cloned);
