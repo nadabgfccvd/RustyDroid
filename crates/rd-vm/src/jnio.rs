@@ -938,13 +938,7 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(
-            exc_class(call_inst(
-                &mut vm,
-                ro,
-                "compact",
-                "()Ljava/nio/ByteBuffer;",
-                &[],
-            )),
+            exc_class(call_inst(&mut vm, ro, "compact", "()Ljava/nio/ByteBuffer;", &[])),
             "Ljava/nio/ReadOnlyBufferException;"
         );
     }

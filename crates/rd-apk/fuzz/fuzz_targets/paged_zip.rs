@@ -1,5 +1,5 @@
 #![no_main]
-//! Fuzz: leitor paginado `PagedZip` (busca de EOCD na cauda, ZIP64 e leitura LRU) nunca entra em pânico.
+//! Fuzz: leitor paginado `PagedZip` (EOCD na cauda, ZIP64 e cache LRU) nunca entra em pânico.
 use libfuzzer_sys::fuzz_target;
 use rd_apk::paged::PagedZip;
 use std::sync::OnceLock;

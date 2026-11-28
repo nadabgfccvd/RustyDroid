@@ -1,5 +1,5 @@
 #![no_main]
-//! Fuzz: parser XAPK (`Xapk::from_zip` sobre ZIP/manifest.json/splits não confiáveis) nunca entra em pânico.
+//! Fuzz: parser XAPK (`Xapk::from_zip` sobre ZIP/manifest/splits) nunca entra em pânico.
 use libfuzzer_sys::fuzz_target;
 use rd_apk::xapk::Xapk;
 use rd_apk::zip::Zip;

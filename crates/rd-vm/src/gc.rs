@@ -506,7 +506,7 @@ impl Engine {
                     cand.push(parent);
                 }
                 if let Some(meta) = self.intent_meta.get(&r) {
-                    for opt in [
+                    for v in [
                         &meta.action,
                         &meta.data,
                         &meta.mime,
@@ -514,8 +514,11 @@ impl Engine {
                         &meta.component_obj,
                         &meta.identifier,
                         &meta.selector,
-                    ] {
-                        if let Some(Value::Obj(x)) = opt {
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if let Value::Obj(x) = v {
                             cand.push(*x);
                         }
                     }
@@ -1353,27 +1356,25 @@ mod tests {
 
     #[test]
     fn ephemeron_engine_tables_collect_dead_and_keep_live_referents() {
+        fn alloc(vm: &mut Engine, cls: &str) -> ObjRef {
+            vm.heap.alloc_instance(cls.into(), vec![]).unwrap()
+        }
+        fn alloc_str(vm: &mut Engine, s: &str) -> ObjRef {
+            crate::intrinsics::alloc_string(vm, s.into()).unwrap()
+        }
+
         let mut vm = Engine::new(vec![], Default::default());
         for _ in 0..64 {
-            vm.heap.alloc_instance("LPad;".into(), vec![]).unwrap();
+            alloc(&mut vm, "LPad;");
         }
         // Unreachable entries in sublists, intent_meta, view_props, attach_listeners,
         // vto/vto_by_root, activity_results, back_dispatchers/back_callbacks.
-        let dead_sub = vm
-            .heap
-            .alloc_instance("Ljava/util/ArrayList;".into(), vec![])
-            .unwrap();
-        let dead_parent = vm
-            .heap
-            .alloc_instance("Ljava/util/ArrayList;".into(), vec![])
-            .unwrap();
+        let dead_sub = alloc(&mut vm, "Ljava/util/ArrayList;");
+        let dead_parent = alloc(&mut vm, "Ljava/util/ArrayList;");
         vm.fw.sublists.insert(dead_sub, (dead_parent, 0, 1));
 
-        let dead_intent = vm
-            .heap
-            .alloc_instance("Landroid/content/Intent;".into(), vec![])
-            .unwrap();
-        let dead_action = crate::intrinsics::alloc_string(&mut vm, "dead.ACTION".into()).unwrap();
+        let dead_intent = alloc(&mut vm, "Landroid/content/Intent;");
+        let dead_action = alloc_str(&mut vm, "dead.ACTION");
         vm.intent_meta.insert(
             dead_intent,
             crate::bundle::IntentMeta {
@@ -1382,24 +1383,15 @@ mod tests {
             },
         );
 
-        let dead_view = vm
-            .heap
-            .alloc_instance("Landroid/view/View;".into(), vec![])
-            .unwrap();
-        let dead_tag = crate::intrinsics::alloc_string(&mut vm, "dead_tag".into()).unwrap();
-        let dead_listener = vm
-            .heap
-            .alloc_instance("LListener;".into(), vec![])
-            .unwrap();
+        let dead_view = alloc(&mut vm, "Landroid/view/View;");
+        let dead_tag = alloc_str(&mut vm, "dead_tag");
+        let dead_listener = alloc(&mut vm, "LListener;");
         vm.view_props
             .insert((dead_view, "tag".into()), Value::Obj(dead_tag));
         vm.attach_listeners.insert(dead_view, vec![dead_listener]);
 
-        let dead_obs = vm
-            .heap
-            .alloc_instance("Landroid/view/ViewTreeObserver;".into(), vec![])
-            .unwrap();
-        let dead_vto_l = vm.heap.alloc_instance("LVtoL;".into(), vec![]).unwrap();
+        let dead_obs = alloc(&mut vm, "Landroid/view/ViewTreeObserver;");
+        let dead_vto_l = alloc(&mut vm, "LVtoL;");
         vm.vto_by_root.insert(dead_view, dead_obs);
         vm.vto.insert(
             dead_obs,
@@ -1409,27 +1401,18 @@ mod tests {
             },
         );
 
-        let dead_act = vm
-            .heap
-            .alloc_instance("Landroid/app/Activity;".into(), vec![])
-            .unwrap();
-        let dead_res_data = vm
-            .heap
-            .alloc_instance("Landroid/content/Intent;".into(), vec![])
-            .unwrap();
-        let dead_disp = vm.heap.alloc_instance("LDisp;".into(), vec![]).unwrap();
-        let dead_cb = vm.heap.alloc_instance("LCb;".into(), vec![]).unwrap();
+        let dead_act = alloc(&mut vm, "Landroid/app/Activity;");
+        let dead_res_data = alloc(&mut vm, "Landroid/content/Intent;");
+        let dead_disp = alloc(&mut vm, "LDisp;");
+        let dead_cb = alloc(&mut vm, "LCb;");
         vm.activity_results
             .insert(dead_act, (-1, Some(dead_res_data)));
         vm.back_dispatchers.insert(dead_act, dead_disp);
         vm.back_callbacks.insert(dead_disp, vec![(1, dead_cb)]);
 
         // Reachable owners (pinned in statics) must keep their referents alive.
-        let live_intent = vm
-            .heap
-            .alloc_instance("Landroid/content/Intent;".into(), vec![])
-            .unwrap();
-        let live_action = crate::intrinsics::alloc_string(&mut vm, "live.ACTION".into()).unwrap();
+        let live_intent = alloc(&mut vm, "Landroid/content/Intent;");
+        let live_action = alloc_str(&mut vm, "live.ACTION");
         vm.intent_meta.insert(
             live_intent,
             crate::bundle::IntentMeta {
@@ -1440,14 +1423,8 @@ mod tests {
         vm.statics
             .insert(("LKeep;".into(), "i".into()), Value::Obj(live_intent));
 
-        let live_sub = vm
-            .heap
-            .alloc_instance("Ljava/util/ArrayList;".into(), vec![])
-            .unwrap();
-        let live_parent = vm
-            .heap
-            .alloc_instance("Ljava/util/ArrayList;".into(), vec![])
-            .unwrap();
+        let live_sub = alloc(&mut vm, "Ljava/util/ArrayList;");
+        let live_parent = alloc(&mut vm, "Ljava/util/ArrayList;");
         vm.fw.sublists.insert(live_sub, (live_parent, 0, 1));
         vm.statics
             .insert(("LKeep;".into(), "s".into()), Value::Obj(live_sub));

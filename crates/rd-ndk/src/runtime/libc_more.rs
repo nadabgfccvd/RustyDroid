@@ -80,6 +80,7 @@ pub(crate) struct UlongParse {
 }
 
 /// `strtol` no locale C. `base` 0 (detecta `0x`/`0`) ou 2..=36.
+#[cfg(test)]
 pub(crate) fn parse_long(s: &[u8], base: i32) -> LongParse {
     parse_signed(s, base, false)
 }
@@ -175,8 +176,7 @@ pub(crate) fn parse_unsigned(s: &[u8], base: i32, bits32: bool) -> UlongParse {
         |i: usize| s.len() >= i + 2 && s[i] == b'0' && (s[i + 1] == b'x' || s[i + 1] == b'X');
     if (base == 0 || base == 16)
         && has_hex_prefix(i)
-        && s.get(i + 2)
-            .is_some_and(|c| (*c as char).is_ascii_hexdigit())
+        && s.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
     {
         base = 16;
         i += 2;
@@ -218,9 +218,9 @@ pub(crate) fn parse_unsigned(s: &[u8], base: i32, bits32: bool) -> UlongParse {
         limit as u64
     } else if neg {
         if bits32 {
-            u64::from(0u32.wrapping_sub(acc as u32))
+            u64::from((acc as u32).wrapping_neg())
         } else {
-            0u64.wrapping_sub(acc as u64)
+            (acc as u64).wrapping_neg()
         }
     } else {
         acc as u64
@@ -1808,11 +1808,23 @@ mod tests {
         assert_eq!(r_strtod.fp_bits, None);
 
         let big32 = cstr(&mut rt, b"5000000000");
-        assert_eq!(call(&mut rt, "strtol", &[big32, 0, 10]).bits as i64, i64::from(i32::MAX));
-        assert_eq!(call(&mut rt, "strtoul", &[big32, 0, 10]).bits, u64::from(u32::MAX));
-        assert_eq!(call(&mut rt, "strtoull", &[big32, 0, 10]).bits, 5_000_000_000);
+        assert_eq!(
+            call(&mut rt, "strtol", &[big32, 0, 10]).bits as i64,
+            i64::from(i32::MAX)
+        );
+        assert_eq!(
+            call(&mut rt, "strtoul", &[big32, 0, 10]).bits,
+            u64::from(u32::MAX)
+        );
+        assert_eq!(
+            call(&mut rt, "strtoull", &[big32, 0, 10]).bits,
+            5_000_000_000
+        );
         let neg1 = cstr(&mut rt, b"-1");
-        assert_eq!(call(&mut rt, "strtoul", &[neg1, 0, 10]).bits, u64::from(u32::MAX));
+        assert_eq!(
+            call(&mut rt, "strtoul", &[neg1, 0, 10]).bits,
+            u64::from(u32::MAX)
+        );
         assert_eq!(call(&mut rt, "strtoull", &[neg1, 0, 10]).bits, u64::MAX);
     }
 }
