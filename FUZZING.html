@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "rust";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-8b57b541.js";
+            window.path_to_searchindex_js = "searchindex-e6c8a853.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b1665057.js"></script>
@@ -181,28 +181,41 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="fuzzing--rustydroid"><a class="header" href="#fuzzing--rustydroid">Fuzzing — RustyDroid</a></h1>
-<p>Os parsers de formato não-confiável (ZIP, AXML, ARSC, DEX) são fuzz-hardened:
-toda leitura é bounds-checked, todo loop tem guarda de avanço e a Lei nº 1
-proíbe pânico — falhas são sempre <code>RdError { code, cause, suggestion, module_id }</code>.</p>
+<p>Os parsers de formato não-confiável (ZIP, AXML, ARSC, DEX, ELF e WASM) são
+fuzz-hardened: toda leitura é bounds-checked, todo loop tem guarda de avanço e
+a Lei nº 1 proíbe pânico — falhas são sempre
+<code>RdError { code, cause, suggestion, module_id }</code> (ou <code>WasmError</code> estruturado em
+<code>rd-engine-wasm</code>).</p>
 <h2 id="layout"><a class="header" href="#layout">Layout</a></h2>
 <ul>
 <li><code>crates/rd-apk/fuzz/</code> — targets <code>zip</code>, <code>axml</code>, <code>arsc</code>, <code>apk_full</code></li>
 <li><code>crates/rd-dex/fuzz/</code> — target <code>dex</code> (parse + render das primeiras classes)</li>
-<li><code>crates/rd-engine-wasm/fuzz/</code> — target <code>wasm_module</code> (parser + validador + interpretador WASM, M11 S1). Entra na campanha noturna <code>fuzz.yml</code> e no job <code>fuzz-build</code>. <code>scripts/fuzz-campaign.sh</code> ainda não o inclui; essa ampliação fica para uma campanha própria.</li>
+<li><code>crates/rd-ndk/fuzz/</code> — target <code>elf</code> (parser ELF32/64 de <code>.so</code> não confiável)</li>
+<li><code>crates/rd-engine-wasm/fuzz/</code> — target <code>wasm_module</code> (parser + validador + interpretador WASM, M11 S1)</li>
 </ul>
-<p>Os crates de fuzz ficam FORA do workspace principal (padrão cargo-fuzz) para
-não contaminar o MSRV nem o lockfile de produção.</p>
+<p>Todos os 7 targets entram na campanha noturna (<code>.github/workflows/fuzz.yml</code>), no
+job <code>fuzz-build</code> do CI e no script <code>scripts/fuzz-campaign.sh</code>.</p>
+<p>Os crates de fuzz ficam FORA do workspace principal (padrão <code>cargo-fuzz</code>) para
+não contaminar o MSRV nem o lockfile de produção. Por isso os comandos
+<code>cargo fuzz</code> devem rodar <strong>dentro da pasta do crate dono de <code>fuzz/</code></strong>, e não na
+raiz do repositório.</p>
 <h2 id="rodando"><a class="header" href="#rodando">Rodando</a></h2>
 <pre><code class="language-bash">cargo install cargo-fuzz
-cargo +nightly fuzz build -p rd-apk-fuzz          # valida que os targets compilam
-cargo +nightly fuzz run zip -- -max_total_time=60 # smoke de 60 s
-cargo +nightly fuzz run dex -- -max_total_time=60
+(cd crates/rd-apk &amp;&amp; cargo +nightly fuzz build)               # valida os 4 targets de APK
+(cd crates/rd-dex &amp;&amp; cargo +nightly fuzz build)               # valida o target DEX
+(cd crates/rd-ndk &amp;&amp; cargo +nightly fuzz build)               # valida o target ELF
+(cd crates/rd-engine-wasm &amp;&amp; cargo +nightly fuzz build)       # valida o target WASM
+
+(cd crates/rd-apk &amp;&amp; cargo +nightly fuzz run zip -- -max_total_time=60)
+(cd crates/rd-dex &amp;&amp; cargo +nightly fuzz run dex -- -max_total_time=60)
+(cd crates/rd-ndk &amp;&amp; cargo +nightly fuzz run elf -- -max_total_time=60)
+(cd crates/rd-engine-wasm &amp;&amp; cargo +nightly fuzz run wasm_module -- -max_total_time=60)
 </code></pre>
 <h2 id="política"><a class="header" href="#política">Política</a></h2>
 <ul>
 <li>O DoD do M1 pede fuzz 24 h sem crash antes de declarar o parser “estável”.
-O script recomendado: rodar os 5 targets por 24 h paralelos em uma noite e
-arquivar os crashes (se houver) como issues com o input minimizado.</li>
+O script <code>scripts/fuzz-campaign.sh</code> roda os 7 targets em paralelo por 24 h e
+arquiva os crashes (se houver) para abertura de issue com o input minimizado.</li>
 <li>O CI roda <code>cargo fuzz build</code> (compilação em nightly, sem execução) para
 garantir que os targets não apodrecem entre milestones.</li>
 <li>Qualquer crash de fuzz é bug P0 — Lei nº 1 violada.</li>

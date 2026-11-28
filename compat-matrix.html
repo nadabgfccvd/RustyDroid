@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "rust";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-8b57b541.js";
+            window.path_to_searchindex_js = "searchindex-e6c8a853.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b1665057.js"></script>
@@ -219,6 +219,7 @@ Lei de Ouro: nenhuma API ausente quebra o app em silêncio — tudo responde <co
 <tr><td><code>rd-framework</code></td><td>M0</td><td>fd-permissions (motor completo + gating maxSdk/since_api) · fd-devices · fd-behavior · fd-api-coverage (registro executável do Apêndice C) · fd-jetpack (Apêndice D) · fd-gms (Apêndice E, modo sem GMS honesto)</td></tr>
 <tr><td><code>rd-cli</code></td><td>M0–M6</td><td>inspect · perm · device · behavior · api-coverage · jetpack · gms · dex disasm · vm exec · app run · mcp · test (suítes JUnit, M6)</td></tr>
 <tr><td><code>rd-dex</code></td><td>M1</td><td>parser DEX completo + disassembler smali validado vs baksmali + fuzz targets</td></tr>
+<tr><td><code>rd-stub-tables</code></td><td>M2–M9</td><td>tabelas estáticas compactas sem relocações PIE usadas pelos stubs de superfície Android em rd-vm (extraídas para compilações incrementais rápidas)</td></tr>
 <tr><td><code>rd-vm</code></td><td>M2–M9</td><td>interpretador Dalvik + golden harness vs JVM + framework host headless (Activity/View/Handler/Looper) + LayoutInflater AXML/ARSC + componentes M9 (notificações/IME/widgets/a11y/atalhos) + ponte JNI (feature <code>native</code>)</td></tr>
 <tr><td><code>rd-testsupport</code></td><td>M0–M6</td><td>fixtures de teste (APK/DEX/AXML/ARSC sintéticos; dev-only, fora do binário)</td></tr>
 <tr><td><code>rd-render</code></td><td>M4</td><td>UI dump uiautomator + screenshot headless (software renderer determinístico + PNG sem deps); winit/web são stub → M11</td></tr>
