@@ -139,9 +139,7 @@ impl Xapk {
             let Some(ze) = zip.find(&entry.file) else {
                 return Err(RdError::missing_entry(entry.file.clone()));
             };
-            let declared_total = total_bytes
-                .checked_add(ze.uncompressed_size)
-                .unwrap_or(u64::MAX);
+            let declared_total = total_bytes.saturating_add(ze.uncompressed_size);
             if declared_total > MAX_TOTAL_SPLIT_BYTES {
                 return Err(RdError::invalid_format(format!(
                     "XAPK excede o teto acumulado de {MAX_TOTAL_SPLIT_BYTES} bytes de splits"
@@ -149,7 +147,7 @@ impl Xapk {
             }
             let bytes = zip.read_entry(ze)?;
             let sz = bytes.len() as u64;
-            total_bytes = total_bytes.checked_add(sz).unwrap_or(u64::MAX);
+            total_bytes = total_bytes.saturating_add(sz);
             if total_bytes > MAX_TOTAL_SPLIT_BYTES {
                 return Err(RdError::invalid_format(format!(
                     "XAPK excede o teto acumulado de {MAX_TOTAL_SPLIT_BYTES} bytes de splits"

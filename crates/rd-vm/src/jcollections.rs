@@ -959,9 +959,10 @@ mod tests {
     #[test]
     fn sublist_refresh_handles_deep_nested_chain_iteratively() {
         let mut vm = Engine::new(vec![], VmConfig::default());
+        let cls = "Ljava/util/ArrayList;";
         let root = vm
             .heap
-            .alloc_instance("Ljava/util/ArrayList;".to_string(), Vec::new())
+            .alloc_instance(cls.to_string(), Vec::new())
             .unwrap();
         vm.fw.objects.insert(
             root,
@@ -973,7 +974,7 @@ mod tests {
         for _ in 0..512 {
             let child = vm
                 .heap
-                .alloc_instance("Ljava/util/ArrayList;".to_string(), Vec::new())
+                .alloc_instance(cls.to_string(), Vec::new())
                 .unwrap();
             vm.fw.objects.insert(
                 child,

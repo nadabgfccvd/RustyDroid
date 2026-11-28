@@ -973,8 +973,8 @@ fn live_serve_conn(mut stream: std::net::TcpStream, sh: &LiveShared) {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     while buf.len() < 16 * 1024 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-        let Some(remaining) = header_deadline.checked_duration_since(std::time::Instant::now())
-        else {
+        let now = std::time::Instant::now();
+        let Some(remaining) = header_deadline.checked_duration_since(now) else {
             return;
         };
         if remaining.is_zero() {

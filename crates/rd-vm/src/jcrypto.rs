@@ -1563,17 +1563,22 @@ mod tests {
         Value::Obj(crate::intrinsics::alloc_string(vm, s.to_string()).unwrap())
     }
 
+    fn get_instance(vm: &mut Engine, cls: &str, alg: &str) -> ObjRef {
+        let a = jstr(vm, alg);
+        let sig = "(Ljava/lang/String;)Ljava/lang/Object;";
+        match static_intrinsic(vm, cls, "getInstance", sig, &[a])
+            .unwrap()
+            .unwrap()
+        {
+            Value::Obj(r) => r,
+            other => panic!("expected ObjRef for {cls}, got {other:?}"),
+        }
+    }
+
     #[test]
     fn keygen_rejects_invalid_sizes_without_panicking() {
         let mut vm = Engine::new(vec![], crate::VmConfig::default());
-        let aes = jstr(&mut vm, "AES");
-        let args = [aes];
-        let Value::Obj(kg) = static_intrinsic(&mut vm, KEY_GENERATOR, "getInstance", &args)
-            .unwrap()
-            .unwrap()
-        else {
-            panic!("expected KeyGenerator");
-        };
+        let kg = get_instance(&mut vm, KEY_GENERATOR, "AES");
         for bad in [-8, 0, 64, 512, i32::MAX] {
             let err = instance_intrinsic(
                 &mut vm,
@@ -1584,11 +1589,12 @@ mod tests {
                 &[Value::Int(bad)],
             )
             .expect_err("invalid key size must throw");
-            assert!(matches!(
-                err,
-                VmExit::Exception(ref t)
-                    if t.class == "Ljava/security/InvalidParameterException;"
-            ));
+            match err {
+                VmExit::Exception(t) => {
+                    assert_eq!(t.class, "Ljava/security/InvalidParameterException;");
+                }
+                other => panic!("expected InvalidParameterException, got {other:?}"),
+            }
         }
         // Even if jc_keysize were manually corrupted, generateKey still refuses.
         put(&mut vm, kg, "jc_keysize", Value::Int(512)).unwrap();
@@ -1673,13 +1679,7 @@ mod tests {
             &[Value::Int(0), iv12],
         )
         .unwrap();
-        let gcm_alg = jstr(&mut vm, "AES/GCM/NoPadding");
-        let Value::Obj(cipher) = static_intrinsic(&mut vm, CIPHER, "getInstance", &[gcm_alg])
-            .unwrap()
-            .unwrap()
-        else {
-            panic!("expected Cipher");
-        };
+        let cipher = get_instance(&mut vm, CIPHER, "AES/GCM/NoPadding");
         instance_intrinsic(
             &mut vm,
             CIPHER,
@@ -1699,11 +1699,15 @@ mod tests {
             &[ct],
         )
         .expect_err("0-bit GCM tag must fail");
-        assert!(matches!(
-            err,
-            VmExit::Exception(ref t)
-                if t.class == "Ljava/security/InvalidAlgorithmParameterException;"
-        ));
+        match err {
+            VmExit::Exception(t) => {
+                assert_eq!(
+                    t.class,
+                    "Ljava/security/InvalidAlgorithmParameterException;"
+                );
+            }
+            other => panic!("expected InvalidAlgorithmParameterException, got {other:?}"),
+        }
 
         // CBC with short (4-byte) IV must throw rather than zero-padding.
         let iv4 = byte_array(&mut vm, &[1u8; 4]).unwrap();
@@ -1712,14 +1716,16 @@ mod tests {
             .heap
             .alloc_instance(iv_cls.to_string(), Vec::new())
             .unwrap();
-        instance_intrinsic(&mut vm, iv_cls, "<init>", "([B)V", iv_spec, &[iv4]).unwrap();
-        let cbc_alg = jstr(&mut vm, "AES/CBC/PKCS5Padding");
-        let Value::Obj(cbc) = static_intrinsic(&mut vm, CIPHER, "getInstance", &[cbc_alg])
-            .unwrap()
-            .unwrap()
-        else {
-            panic!("expected CBC Cipher");
-        };
+        instance_intrinsic(
+            &mut vm,
+            iv_cls,
+            "<init>",
+            "([B)V",
+            iv_spec,
+            &[iv4],
+        )
+        .unwrap();
+        let cbc = get_instance(&mut vm, CIPHER, "AES/CBC/PKCS5Padding");
         instance_intrinsic(
             &mut vm,
             CIPHER,
@@ -1744,18 +1750,7 @@ mod tests {
     #[test]
     fn message_digest_clone_isolates_buffered_state() {
         let mut vm = Engine::new(vec![], crate::VmConfig::default());
-        let alg = jstr(&mut vm, "SHA-256");
-        let Value::Obj(md) = static_intrinsic(
-            &mut vm,
-            MESSAGE_DIGEST,
-            "getInstance",
-            &[alg],
-        )
-        .unwrap()
-        .unwrap()
-        else {
-            panic!("expected MessageDigest");
-        };
+        let md = get_instance(&mut vm, MESSAGE_DIGEST, "SHA-256");
         let a = byte_array(&mut vm, b"ab").unwrap();
         instance_intrinsic(
             &mut vm,
