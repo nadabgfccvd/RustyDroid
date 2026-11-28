@@ -91,6 +91,11 @@ pub fn is_bundle(zip: &Zip) -> bool {
     zip.contains(BUNDLE_MANIFEST) && !zip.contains("AndroidManifest.xml")
 }
 
+/// Máximo de splits aceitos em um único XAPK (anti-amplificação de memória/CPU).
+pub const MAX_SPLITS: usize = 64;
+/// Teto acumulado de bytes descomprimidos somando todos os splits de um XAPK.
+pub const MAX_TOTAL_SPLIT_BYTES: u64 = 512 * 1024 * 1024;
+
 impl Xapk {
     /// Abre um `.xapk` do disco.
     pub fn open(path: &Path) -> RdResult<Xapk> {
@@ -114,14 +119,40 @@ impl Xapk {
                 "XAPK sem split_apks no manifest.json",
             ));
         }
+        if manifest.split_apks.len() > MAX_SPLITS {
+            return Err(RdError::invalid_format(format!(
+                "XAPK declara {} splits, excedendo o teto de {MAX_SPLITS}",
+                manifest.split_apks.len()
+            )));
+        }
 
         let mut splits = Vec::with_capacity(manifest.split_apks.len());
+        let mut seen_files = std::collections::HashSet::with_capacity(manifest.split_apks.len());
+        let mut total_bytes: u64 = 0;
         for entry in &manifest.split_apks {
-            if !zip.contains(&entry.file) {
-                return Err(RdError::missing_entry(entry.file.clone()));
+            if !seen_files.insert(entry.file.as_str()) {
+                return Err(RdError::invalid_format(format!(
+                    "XAPK referencia o mesmo split {:?} mais de uma vez",
+                    entry.file
+                )));
             }
-            let bytes = zip.read(&entry.file)?;
+            let Some(ze) = zip.find(&entry.file) else {
+                return Err(RdError::missing_entry(entry.file.clone()));
+            };
+            let declared_total = total_bytes.saturating_add(ze.uncompressed_size);
+            if declared_total > MAX_TOTAL_SPLIT_BYTES {
+                return Err(RdError::invalid_format(format!(
+                    "XAPK excede o teto acumulado de {MAX_TOTAL_SPLIT_BYTES} bytes de splits"
+                )));
+            }
+            let bytes = zip.read_entry(ze)?;
             let sz = bytes.len() as u64;
+            total_bytes = total_bytes.saturating_add(sz);
+            if total_bytes > MAX_TOTAL_SPLIT_BYTES {
+                return Err(RdError::invalid_format(format!(
+                    "XAPK excede o teto acumulado de {MAX_TOTAL_SPLIT_BYTES} bytes de splits"
+                )));
+            }
             let split_zip = Zip::parse(bytes)?;
             if is_bundle(&split_zip) {
                 return Err(RdError::invalid_format(format!(
@@ -506,5 +537,32 @@ mod tests {
         ]);
         let err = Xapk::from_zip(&Zip::parse(outer).unwrap()).unwrap_err();
         assert!(err.cause.contains("nested XAPK"), "{}", err.cause);
+    }
+
+    #[test]
+    fn duplicate_split_file_and_excess_split_count_are_rejected() {
+        let base_apk = apk_for("com.example.dup");
+        let dup_pairs = [("base.apk", "base"), ("base.apk", "config.dup")];
+        let dup_bundle = bundle(&[
+            ("manifest.json", manifest_json(&dup_pairs, &[])),
+            ("base.apk", base_apk.clone()),
+        ]);
+        let err = Xapk::from_zip(&Zip::parse(dup_bundle).unwrap()).unwrap_err();
+        assert_eq!(err.code, "INVALID_FORMAT");
+
+        let mut entries: Vec<(String, String)> = vec![("base.apk".into(), "base".into())];
+        for i in 0..MAX_SPLITS {
+            entries.push((format!("split_{i}.apk"), format!("config.{i}")));
+        }
+        let pairs: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(f, id)| (f.as_str(), id.as_str()))
+            .collect();
+        let over_bundle = bundle(&[
+            ("manifest.json", manifest_json(&pairs, &[])),
+            ("base.apk", base_apk),
+        ]);
+        let err = Xapk::from_zip(&Zip::parse(over_bundle).unwrap()).unwrap_err();
+        assert_eq!(err.code, "INVALID_FORMAT");
     }
 }

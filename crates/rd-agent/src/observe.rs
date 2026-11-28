@@ -893,7 +893,7 @@ impl AgentSession {
         std::mem::take(&mut self.running.screen.pending)
     }
 
-    /// Starts the live viewer HTTP server on `addr` (e.g. `0.0.0.0:7878`).
+    /// Starts the live viewer HTTP server on `addr` (e.g. `127.0.0.1:7878`).
     /// Calling this again cleanly shuts down any previous listener first.
     pub fn enable_live(&mut self, addr: &str) -> Result<std::net::SocketAddr, RdError> {
         self.running.screen.live_server = None;
@@ -964,16 +964,26 @@ impl AgentSession {
 
 fn live_serve_conn(mut stream: std::net::TcpStream, sh: &LiveShared) {
     use std::io::{Read, Write};
+    let header_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
-    // Lê o cabeçalho HTTP inteiro (até CRLFCRLF). Uma única `read` pode devolver
-    // só parte da requisição; fechar o socket com bytes não lidos no buffer de
-    // recepção envia RST e o cliente vê ConnectionReset.
+    // Lê o cabeçalho HTTP inteiro (até CRLFCRLF) dentro de um deadline total de 5 s.
+    // Uma única `read` pode devolver só parte da requisição; fechar o socket com bytes
+    // não lidos no buffer de recepção envia RST e o cliente vê ConnectionReset.
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     while buf.len() < 16 * 1024 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let now = std::time::Instant::now();
+        let Some(remaining) = header_deadline.checked_duration_since(now) else {
+            return;
+        };
+        if remaining.is_zero() {
+            return;
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(_) => return,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }

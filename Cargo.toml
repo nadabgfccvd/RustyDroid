@@ -34,10 +34,7 @@ homepage = "https://github.com/nadabgfccvd/RustyDroid"
 authors = ["RustyDroid contributors"]
 
 [workspace.dependencies]
-# error handling — anyhow no binário (decisão da spec). thiserror foi removido:
-# nenhum crate o usava, e deny.toml (`unused = "deny"`) bloqueia dependência de
-# workspace sem uso. As libs usam tipos de erro próprios (RdError). A spec
-# (RustyDroid.md, "thiserror nas libs") ainda não reflete isso — ver PR.
+# error handling — anyhow no binário; as libs usam tipos de erro próprios (RdError).
 anyhow = "1.0"
 
 # serialização / dados versionados

@@ -289,6 +289,7 @@ impl AgentSession {
             shared: None,
             source_path: Some(apk_file.to_path_buf()),
             snapshot_key: Some(key),
+            max_apk_bytes: self.policy.max_apk_bytes,
             perms,
         };
         match self.installed.iter().position(|a| a.package == package) {

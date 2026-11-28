@@ -836,6 +836,12 @@ fn cipher_crypt(vm: &Engine, recv: ObjRef, input: &[u8]) -> Result<Vec<u8>, VmEx
     let aad = buf_get_aad(vm, recv);
     match tr.mode.as_str() {
         "ECB" | "CBC" => {
+            if tr.mode == "CBC" && iv.len() != 16 {
+                return Err(exc(
+                    "Ljava/security/InvalidAlgorithmParameterException;",
+                    "IV CBC deve ter 16 bytes",
+                ));
+            }
             let data = if encrypt && tr.padding_pkcs5 {
                 pkcs7_pad(input)
             } else {
@@ -900,7 +906,13 @@ fn cipher_crypt(vm: &Engine, recv: ObjRef, input: &[u8]) -> Result<Vec<u8>, VmEx
         }
         "GCM" => {
             let tag_bits = geti(vm, recv, "jc_tagbits", 128);
-            let tag_len = ((tag_bits / 8) as usize).min(16);
+            if !matches!(tag_bits, 96 | 104 | 112 | 120 | 128) || iv.is_empty() {
+                return Err(exc(
+                    "Ljava/security/InvalidAlgorithmParameterException;",
+                    "parâmetros GCM inválidos (tag_bits 96..=128 e IV não vazio)",
+                ));
+            }
+            let tag_len = (tag_bits / 8) as usize;
             if encrypt {
                 let ct = gcm_crypt(&key, &iv, input);
                 let tag = gcm_tag(&key, &iv, &aad, &ct);
@@ -1052,13 +1064,38 @@ pub(crate) fn static_intrinsic(
 
 /// Extracts the byte-slice argument of `update/doFinal/digest` style
 /// calls: ([B), ([BII) or a ByteBuffer.
+fn checked_byte_slice(all: &[u8], off: i32, len: i32) -> Option<Vec<u8>> {
+    let off = usize::try_from(off).ok()?;
+    let len = usize::try_from(len).ok()?;
+    let end = off.checked_add(len)?;
+    all.get(off..end).map(|s| s.to_vec())
+}
+
+fn clone_buffered_crypto(vm: &mut Engine, recv_class: &str, recv: ObjRef) -> Result<Value, VmExit> {
+    let copy = vm
+        .heap
+        .alloc_instance(recv_class.to_string(), Vec::new())
+        .map_err(crate::err::oom_throwable)?;
+    if let Ok(alg) = vm.heap.get_field(recv, "jc_alg") {
+        put(vm, copy, "jc_alg", alg)?;
+    }
+    if let Ok(key) = vm.heap.get_field(recv, "jc_key") {
+        let kb = bytes_of(vm, &key);
+        let arr = byte_array(vm, &kb)?;
+        put(vm, copy, "jc_key", arr)?;
+    }
+    let buf = buf_get(vm, recv);
+    buf_set(vm, copy, &buf)?;
+    Ok(Value::Obj(copy))
+}
+
 fn sig_bytes(vm: &Engine, args: &[Value], sig: &str) -> Option<Vec<u8>> {
     let first = args.first()?;
     if sig.contains("II") {
         let all = bytes_of(vm, first);
-        let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-        let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-        return Some(all.get(off..off + len).unwrap_or(&[]).to_vec());
+        let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+        let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+        return Some(checked_byte_slice(&all, off, len).unwrap_or_default());
     }
     if let Value::Obj(o) = first {
         if vm.heap.as_array_elems(*o).is_ok() {
@@ -1066,11 +1103,11 @@ fn sig_bytes(vm: &Engine, args: &[Value], sig: &str) -> Option<Vec<u8>> {
         }
         if let Ok(Value::Obj(arr)) = vm.heap.get_field(*o, "bb_arr") {
             let pos = match vm.heap.get_field(*o, "bb_pos") {
-                Ok(Value::Int(i)) => i as usize,
+                Ok(Value::Int(i)) => i.max(0) as usize,
                 _ => 0,
             };
             let lim = match vm.heap.get_field(*o, "bb_lim") {
-                Ok(Value::Int(i)) => i as usize,
+                Ok(Value::Int(i)) => i.max(0) as usize,
                 _ => usize::MAX,
             };
             let all = bytes_of(vm, &Value::Obj(arr));
@@ -1159,9 +1196,14 @@ pub(crate) fn instance_intrinsic(
                 let key = args.first().cloned().unwrap_or(Value::Null);
                 let kb = bytes_of(vm, &key);
                 let kb = if args.len() >= 3 && sig.contains("II") {
-                    let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-                    let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-                    kb.get(off..off + len).unwrap_or(&[]).to_vec()
+                    let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    checked_byte_slice(&kb, off, len).ok_or_else(|| {
+                        exc(
+                            "Ljava/lang/IllegalArgumentException;",
+                            "SecretKeySpec offset/length fora dos limites",
+                        )
+                    })?
                 } else {
                     kb
                 };
@@ -1180,9 +1222,14 @@ pub(crate) fn instance_intrinsic(
             "<init>" => {
                 let kb = bytes_of(vm, &args.first().cloned().unwrap_or(Value::Null));
                 let kb = if args.len() >= 3 {
-                    let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-                    let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-                    kb.get(off..off + len).unwrap_or(&[]).to_vec()
+                    let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    checked_byte_slice(&kb, off, len).ok_or_else(|| {
+                        exc(
+                            "Ljava/lang/IllegalArgumentException;",
+                            "IvParameterSpec offset/length fora dos limites",
+                        )
+                    })?
                 } else {
                     kb
                 };
@@ -1195,18 +1242,25 @@ pub(crate) fn instance_intrinsic(
         })),
         "Ljavax/crypto/spec/GCMParameterSpec;" => Ok(Some(match name {
             "<init>" => {
-                put(
-                    vm,
-                    recv,
-                    "jc_tagbits",
-                    args.first().cloned().unwrap_or(Value::Int(128)),
-                )?;
+                let tlen = args.first().and_then(|v| v.as_int().ok()).unwrap_or(128);
+                if tlen < 0 {
+                    return Err(exc(
+                        "Ljava/lang/IllegalArgumentException;",
+                        "GCMParameterSpec tag length negativo",
+                    ));
+                }
+                put(vm, recv, "jc_tagbits", Value::Int(tlen))?;
                 let src = args.get(1).cloned().unwrap_or(Value::Null);
                 let kb = bytes_of(vm, &src);
                 let kb = if args.len() >= 4 {
-                    let off = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-                    let len = args.get(3).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
-                    kb.get(off..off + len).unwrap_or(&[]).to_vec()
+                    let off = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let len = args.get(3).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    checked_byte_slice(&kb, off, len).ok_or_else(|| {
+                        exc(
+                            "Ljava/lang/IllegalArgumentException;",
+                            "GCMParameterSpec offset/length fora dos limites",
+                        )
+                    })?
                 } else {
                     kb
                 };
@@ -1272,18 +1326,30 @@ pub(crate) fn instance_intrinsic(
                 buf_set(vm, recv, &[])?;
                 Value::Null
             }
-            "clone" => Value::Obj(recv),
+            "clone" => clone_buffered_crypto(vm, MAC, recv)?,
             _ => return Ok(None),
         })),
         KEY_GENERATOR => Ok(Some(match name {
             "init" => {
                 if let Some(sz) = args.first().and_then(|v| v.as_int().ok()) {
+                    if !matches!(sz, 128 | 192 | 256) {
+                        return Err(exc(
+                            "Ljava/security/InvalidParameterException;",
+                            format!("tamanho de chave AES inválido: {sz}"),
+                        ));
+                    }
                     put(vm, recv, "jc_keysize", Value::Int(sz))?;
                 }
                 Value::Null
             }
             "generateKey" => {
                 let bits = geti(vm, recv, "jc_keysize", 128);
+                if !matches!(bits, 128 | 192 | 256) {
+                    return Err(exc(
+                        "Ljava/security/InvalidParameterException;",
+                        format!("tamanho de chave AES inválido: {bits}"),
+                    ));
+                }
                 let n = vm.fw.jcrypto_key_counter;
                 vm.fw.jcrypto_key_counter = n.wrapping_add(1);
                 let mut seed = b"rd-keygen".to_vec();
@@ -1348,7 +1414,7 @@ pub(crate) fn instance_intrinsic(
                 Value::Obj(crate::intrinsics::alloc_string(vm, a)?)
             }
             "getDigestLength" => Value::Int(digest_len(&gets(vm, recv, "jc_alg"))),
-            "clone" => Value::Obj(recv),
+            "clone" => clone_buffered_crypto(vm, MESSAGE_DIGEST, recv)?,
             _ => return Ok(None),
         })),
         _ => Ok(None),
@@ -1377,8 +1443,7 @@ fn cipher_instance(
                 if let Ok(iv) = vm.heap.get_field(spec, "jc_iv") {
                     put(vm, recv, "jc_iv", iv)?;
                 }
-                let t = geti(vm, spec, "jc_tagbits", 0);
-                if t != 0 {
+                if let Ok(Value::Int(t)) = vm.heap.get_field(spec, "jc_tagbits") {
                     put(vm, recv, "jc_tagbits", Value::Int(t))?;
                 }
             }
@@ -1492,5 +1557,199 @@ mod tests {
                 0x45, 0x5a
             ]
         );
+    }
+
+    fn jstr(vm: &mut Engine, s: &str) -> Value {
+        Value::Obj(crate::intrinsics::alloc_string(vm, s.to_string()).unwrap())
+    }
+
+    fn get_instance(vm: &mut Engine, cls: &str, alg: &str) -> ObjRef {
+        let a = jstr(vm, alg);
+        let sig = "(Ljava/lang/String;)Ljava/lang/Object;";
+        let val = static_intrinsic(vm, cls, "getInstance", sig, &[a])
+            .unwrap()
+            .unwrap();
+        match val {
+            Value::Obj(r) => r,
+            other => panic!("expected ObjRef for {cls}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keygen_rejects_invalid_sizes_without_panicking() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let kg = get_instance(&mut vm, KEY_GENERATOR, "AES");
+        for bad in [-8, 0, 64, 512, i32::MAX] {
+            let err = instance_intrinsic(
+                &mut vm,
+                KEY_GENERATOR,
+                "init",
+                "(I)V",
+                kg,
+                &[Value::Int(bad)],
+            )
+            .expect_err("invalid key size must throw");
+            match err {
+                VmExit::Exception(t) => {
+                    assert_eq!(t.class, "Ljava/security/InvalidParameterException;");
+                }
+                other => panic!("expected InvalidParameterException, got {other:?}"),
+            }
+        }
+        // Even if jc_keysize were manually corrupted, generateKey still refuses.
+        put(&mut vm, kg, "jc_keysize", Value::Int(512)).unwrap();
+        let res = instance_intrinsic(
+            &mut vm,
+            KEY_GENERATOR,
+            "generateKey",
+            "()Ljavax/crypto/SecretKey;",
+            kg,
+            &[],
+        );
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn spec_negative_or_overflow_slices_and_bad_gcm_cbc_params_throw() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let raw = byte_array(&mut vm, &[1u8; 16]).unwrap();
+        let aes = jstr(&mut vm, "AES");
+        let sk = vm
+            .heap
+            .alloc_instance(SECRET_KEY_SPEC.to_string(), Vec::new())
+            .unwrap();
+        let res_neg = instance_intrinsic(
+            &mut vm,
+            SECRET_KEY_SPEC,
+            "<init>",
+            "([BIILjava/lang/String;)V",
+            sk,
+            &[raw.clone(), Value::Int(-1), Value::Int(2), aes.clone()],
+        );
+        assert!(res_neg.is_err());
+        let max = Value::Int(i32::MAX);
+        let ovf_args = [raw.clone(), max, Value::Int(4), aes.clone()];
+        let res_ovf = instance_intrinsic(
+            &mut vm,
+            SECRET_KEY_SPEC,
+            "<init>",
+            "([BIILjava/lang/String;)V",
+            sk,
+            &ovf_args,
+        );
+        assert!(res_ovf.is_err());
+        // Valid 16-byte AES key.
+        instance_intrinsic(
+            &mut vm,
+            SECRET_KEY_SPEC,
+            "<init>",
+            "([BLjava/lang/String;)V",
+            sk,
+            &[raw.clone(), aes],
+        )
+        .unwrap();
+
+        // GCMParameterSpec with negative tlen is rejected at construction.
+        let gcm_cls = "Ljavax/crypto/spec/GCMParameterSpec;";
+        let gcm_spec = vm
+            .heap
+            .alloc_instance(gcm_cls.to_string(), Vec::new())
+            .unwrap();
+        let iv12 = byte_array(&mut vm, &[0u8; 12]).unwrap();
+        let res_gcm_neg = instance_intrinsic(
+            &mut vm,
+            gcm_cls,
+            "<init>",
+            "(I[B)V",
+            gcm_spec,
+            &[Value::Int(-8), iv12.clone()],
+        );
+        assert!(res_gcm_neg.is_err());
+
+        // GCM with tag_bits=0 (or 4) must throw rather than bypassing auth.
+        instance_intrinsic(
+            &mut vm,
+            gcm_cls,
+            "<init>",
+            "(I[B)V",
+            gcm_spec,
+            &[Value::Int(0), iv12],
+        )
+        .unwrap();
+        let cipher = get_instance(&mut vm, CIPHER, "AES/GCM/NoPadding");
+        instance_intrinsic(
+            &mut vm,
+            CIPHER,
+            "init",
+            "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V",
+            cipher,
+            &[Value::Int(2), Value::Obj(sk), Value::Obj(gcm_spec)],
+        )
+        .unwrap();
+        let ct = byte_array(&mut vm, b"forged").unwrap();
+        let err = instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", cipher, &[ct])
+            .expect_err("0-bit GCM tag must fail");
+        match err {
+            VmExit::Exception(t) => {
+                assert_eq!(
+                    t.class,
+                    "Ljava/security/InvalidAlgorithmParameterException;"
+                );
+            }
+            other => panic!("expected InvalidAlgorithmParameterException, got {other:?}"),
+        }
+
+        // CBC with short (4-byte) IV must throw rather than zero-padding.
+        let iv4 = byte_array(&mut vm, &[1u8; 4]).unwrap();
+        let iv_cls = "Ljavax/crypto/spec/IvParameterSpec;";
+        let iv_spec = vm
+            .heap
+            .alloc_instance(iv_cls.to_string(), Vec::new())
+            .unwrap();
+        instance_intrinsic(&mut vm, iv_cls, "<init>", "([B)V", iv_spec, &[iv4]).unwrap();
+        let cbc = get_instance(&mut vm, CIPHER, "AES/CBC/PKCS5Padding");
+        instance_intrinsic(
+            &mut vm,
+            CIPHER,
+            "init",
+            "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V",
+            cbc,
+            &[Value::Int(1), Value::Obj(sk), Value::Obj(iv_spec)],
+        )
+        .unwrap();
+        let pt = byte_array(&mut vm, b"hello").unwrap();
+        let res_cbc = instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", cbc, &[pt]);
+        assert!(res_cbc.is_err());
+    }
+
+    #[test]
+    fn message_digest_clone_isolates_buffered_state() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let md = get_instance(&mut vm, MESSAGE_DIGEST, "SHA-256");
+        let a = byte_array(&mut vm, b"ab").unwrap();
+        instance_intrinsic(&mut vm, MESSAGE_DIGEST, "update", "([B)V", md, &[a]).unwrap();
+        let Value::Obj(cloned) = instance_intrinsic(
+            &mut vm,
+            MESSAGE_DIGEST,
+            "clone",
+            "()Ljava/lang/Object;",
+            md,
+            &[],
+        )
+        .unwrap()
+        .unwrap() else {
+            panic!("expected cloned MessageDigest");
+        };
+        assert_ne!(md, cloned);
+        let c = byte_array(&mut vm, b"c").unwrap();
+        instance_intrinsic(&mut vm, MESSAGE_DIGEST, "update", "([B)V", cloned, &[c]).unwrap();
+        let d_orig = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", md, &[])
+            .unwrap()
+            .unwrap();
+        let d_clone = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", cloned, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes_of(&vm, &d_orig), sha256(b"ab"));
+        assert_eq!(bytes_of(&vm, &d_clone), sha256(b"abc"));
     }
 }

@@ -30,6 +30,7 @@ const WRITER_INDENT: &str = "rd_json_writer_indent";
 const WRITER_DEFERRED_NAME: &str = "rd_json_writer_deferred_name";
 const WRITER_HTML_SAFE: &str = "rd_json_writer_html_safe";
 const WRITER_SERIALIZE_NULLS: &str = "rd_json_writer_serialize_nulls";
+const MAX_JSON_DEPTH: usize = 256;
 
 fn throw(class: &str, message: impl Into<String>) -> VmExit {
     VmExit::Exception(Throwable::new(class, message.into()))
@@ -516,10 +517,14 @@ impl<'a> ReaderState<'a> {
         }
     }
 
-    fn push_scope(&mut self, scope: Scope) {
+    fn push_scope(&mut self, scope: Scope) -> Result<(), VmExit> {
+        if self.stack.len() >= MAX_JSON_DEPTH {
+            return Err(self.malformed("Nesting limit exceeded"));
+        }
         self.stack.push(scope);
         self.path_names.push(None);
         self.path_indices.push(0);
+        Ok(())
     }
 
     fn skip_whitespace(&mut self) -> Result<Option<char>, VmExit> {
@@ -835,15 +840,15 @@ impl<'a> ReaderState<'a> {
         if actual != expected {
             return Err(self.unexpected(expected, actual));
         }
-        Ok(self.take_peeked().1)
+        Ok(self.take_peeked()?.1)
     }
 
-    fn take_peeked(&mut self) -> (Token, Option<String>) {
+    fn take_peeked(&mut self) -> Result<(Token, Option<String>), VmExit> {
         let token = self.peeked.take().unwrap_or(Token::EndDocument);
         let value = self.peeked_string.take();
         match token {
-            Token::BeginArray => self.push_scope(Scope::EmptyArray),
-            Token::BeginObject => self.push_scope(Scope::EmptyObject),
+            Token::BeginArray => self.push_scope(Scope::EmptyArray)?,
+            Token::BeginObject => self.push_scope(Scope::EmptyObject)?,
             Token::EndArray | Token::EndObject => {
                 self.stack.pop();
                 self.path_names.pop();
@@ -864,7 +869,7 @@ impl<'a> ReaderState<'a> {
             }
             Token::EndDocument => {}
         }
-        (token, value)
+        Ok((token, value))
     }
 
     fn next_string(&mut self) -> Result<String, VmExit> {
@@ -872,7 +877,7 @@ impl<'a> ReaderState<'a> {
         if actual != Token::String && actual != Token::Number {
             return Err(self.unexpected(Token::String, actual));
         }
-        Ok(self.take_peeked().1.unwrap_or_default())
+        Ok(self.take_peeked()?.1.unwrap_or_default())
     }
 
     fn next_numeric_literal(&mut self) -> Result<String, VmExit> {
@@ -880,7 +885,7 @@ impl<'a> ReaderState<'a> {
         if actual != Token::String && actual != Token::Number {
             return Err(self.unexpected(Token::Number, actual));
         }
-        Ok(self.take_peeked().1.unwrap_or_default())
+        Ok(self.take_peeked()?.1.unwrap_or_default())
     }
 
     fn next_double(&mut self) -> Result<f64, VmExit> {
@@ -933,14 +938,14 @@ impl<'a> ReaderState<'a> {
             let token = self.peek()?;
             match token {
                 Token::BeginArray | Token::BeginObject => {
-                    self.take_peeked();
+                    self.take_peeked()?;
                     depth += 1;
                 }
                 Token::EndArray | Token::EndObject => {
                     if depth == 0 {
                         return Err(self.unexpected(Token::String, token));
                     }
-                    self.take_peeked();
+                    self.take_peeked()?;
                     depth -= 1;
                     if depth == 0 {
                         return Ok(());
@@ -949,13 +954,13 @@ impl<'a> ReaderState<'a> {
                 Token::Name => {
                     // AOSP: at depth 0 only the property name is skipped; its value
                     // stays for the caller (#364).
-                    self.take_peeked();
+                    self.take_peeked()?;
                     if depth == 0 {
                         return Ok(());
                     }
                 }
                 Token::String | Token::Number | Token::Boolean | Token::Null => {
-                    self.take_peeked();
+                    self.take_peeked()?;
                     if depth == 0 {
                         return Ok(());
                     }
@@ -1529,6 +1534,12 @@ impl WriterState {
     }
 
     fn open(&mut self, scope: Scope, bracket: char) -> Result<(), VmExit> {
+        if self.stack.len() >= MAX_JSON_DEPTH {
+            return Err(throw(
+                "Ljava/lang/IllegalStateException;",
+                "Nesting limit exceeded",
+            ));
+        }
         self.write_deferred_name()?;
         self.before_value()?;
         self.stack.push(scope);
@@ -1943,5 +1954,36 @@ pub(crate) fn instance_intrinsic(
         json_writer(vm, name, sig, recv, args)
     } else {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_reader_rejects_excessive_nesting() {
+        let deep = "[".repeat(MAX_JSON_DEPTH + 4) + &"]".repeat(MAX_JSON_DEPTH + 4);
+        let mut reader = ReaderState::from_parts(&deep, ReaderMeta::new());
+        let err = reader.skip_value().expect_err("deep JSON must fail");
+        match err {
+            VmExit::Exception(t) => {
+                assert_eq!(t.class, "Landroid/util/MalformedJsonException;");
+            }
+            other => panic!("expected MalformedJsonException, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn json_writer_rejects_excessive_nesting() {
+        let mut writer = WriterState::new();
+        let mut rejected = false;
+        for _ in 0..=(MAX_JSON_DEPTH + 4) {
+            if writer.open(Scope::EmptyArray, '[').is_err() {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected, "JsonWriter must enforce MAX_JSON_DEPTH");
     }
 }

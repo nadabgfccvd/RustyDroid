@@ -188,16 +188,25 @@ fn register_sublist(vm: &mut Engine, view: &Value, parent: ObjRef, offset: usize
 /// `List.subList` is a *view* (JDK): before an operation on it, re-read
 /// its window of the parent so parent writes are visible through the view.
 pub(crate) fn sublist_refresh(vm: &mut Engine, view: ObjRef) {
-    let Some(&(parent, off, len)) = vm.fw.sublists.get(&view) else {
-        return;
-    };
-    sublist_refresh(vm, parent);
-    let window = match vm.fw.objects.get(&parent) {
-        Some(HostObj::List { elems }) if off + len <= elems.len() => elems[off..off + len].to_vec(),
-        _ => return,
-    };
-    if let Some(HostObj::List { elems }) = vm.fw.objects.get_mut(&view) {
-        *elems = window;
+    let mut chain: Vec<(ObjRef, ObjRef, usize, usize)> = Vec::new();
+    let mut cur = view;
+    while let Some(&(parent, off, len)) = vm.fw.sublists.get(&cur) {
+        if chain.len() >= MAX_SUBLIST_VIEWS {
+            break;
+        }
+        chain.push((cur, parent, off, len));
+        cur = parent;
+    }
+    for (child, parent, off, len) in chain.into_iter().rev() {
+        let window = match vm.fw.objects.get(&parent) {
+            Some(HostObj::List { elems }) if off + len <= elems.len() => {
+                elems[off..off + len].to_vec()
+            }
+            _ => continue,
+        };
+        if let Some(HostObj::List { elems }) = vm.fw.objects.get_mut(&child) {
+            *elems = window;
+        }
     }
 }
 
@@ -207,7 +216,12 @@ pub(crate) fn sublist_refresh(vm: &mut Engine, view: ObjRef) {
 /// or `subList.set(i, x)` modify the backing list as on the JDK.
 pub(crate) fn sublist_write_back(vm: &mut Engine, view: ObjRef) {
     let mut cur = view;
+    let mut steps = 0usize;
     while let Some(&(parent, off, len)) = vm.fw.sublists.get(&cur) {
+        if steps >= MAX_SUBLIST_VIEWS {
+            break;
+        }
+        steps += 1;
         let now = match vm.fw.objects.get(&cur) {
             Some(HostObj::List { elems }) => elems.clone(),
             _ => return,
@@ -935,4 +949,49 @@ pub(crate) fn host_object_method(
             }
         }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VmConfig;
+
+    #[test]
+    fn sublist_refresh_handles_deep_nested_chain_iteratively() {
+        let mut vm = Engine::new(vec![], VmConfig::default());
+        let cls = "Ljava/util/ArrayList;".to_string();
+        let root = vm.heap.alloc_instance(cls.clone(), Vec::new()).unwrap();
+        vm.fw.objects.insert(
+            root,
+            HostObj::List {
+                elems: vec![Value::Int(10), Value::Int(20), Value::Int(30)],
+            },
+        );
+        let mut cur = root;
+        for _ in 0..512 {
+            let child = vm.heap.alloc_instance(cls.clone(), Vec::new()).unwrap();
+            vm.fw.objects.insert(
+                child,
+                HostObj::List {
+                    elems: vec![Value::Int(0), Value::Int(0)],
+                },
+            );
+            register_sublist(&mut vm, &Value::Obj(child), cur, 0, 2);
+            cur = child;
+        }
+        // Mutate the root and refresh the deepest view without recursion overflow.
+        vm.fw.objects.insert(
+            root,
+            HostObj::List {
+                elems: vec![Value::Int(77), Value::Int(88), Value::Int(99)],
+            },
+        );
+        sublist_refresh(&mut vm, cur);
+        match vm.fw.objects.get(&cur) {
+            Some(HostObj::List { elems }) => {
+                assert_eq!(elems, &vec![Value::Int(77), Value::Int(88)]);
+            }
+            other => panic!("expected refreshed List, got {other:?}"),
+        }
+    }
 }

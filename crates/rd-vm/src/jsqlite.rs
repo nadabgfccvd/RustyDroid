@@ -111,6 +111,18 @@ def dec(v):
 # hang the VM past its fuel (issue #321).
 STEP_BUDGET = 50000  # progress callbacks per statement; one callback per 1000 VDBE ops
 VALUE_LIMIT = 16 * 1024 * 1024  # max bytes of one string/blob value
+MAX_DB_PAGES = 16384  # 64 MiB at default 4 KiB page size
+MAX_OPEN_DBS = 32
+DENIED_PRAGMAS = frozenset((
+    "writable_schema",
+    "max_page_count",
+    "cache_size",
+    "mmap_size",
+    "temp_store_directory",
+    "data_store_directory",
+    "soft_heap_limit",
+    "hard_heap_limit",
+))
 steps = [0]
 def _progress():
     steps[0] += 1
@@ -118,10 +130,11 @@ def _progress():
 def _authorize(action, arg1, arg2, dbname, source):
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
         return sqlite3.SQLITE_DENY
-    if action == sqlite3.SQLITE_PRAGMA and str(arg1).lower() == "writable_schema":
+    if action == sqlite3.SQLITE_PRAGMA and str(arg1).lower() in DENIED_PRAGMAS:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 def harden(db):
+    db.execute(f"PRAGMA max_page_count = {MAX_DB_PAGES}")
     db.set_authorizer(_authorize)
     db.set_progress_handler(_progress, 1000)
     if hasattr(db, "enable_load_extension"):
@@ -144,6 +157,7 @@ def load_db(db, data):
         db.set_authorizer(None)
         try:
             db.deserialize(data)
+            db.execute(f"PRAGMA max_page_count = {MAX_DB_PAGES}")
         finally:
             db.set_authorizer(_authorize)
     else:
@@ -164,25 +178,31 @@ while True:
     try:
         r = json.loads(raw)
         name = r["db"]
-        db = dbs.get(name)
-        if db is None:
-            db = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
-            harden(db)
-            dbs[name] = db
-        steps[0] = 0
         op = r["op"]
         if op == "close":
-            db.close(); del dbs[name]; out = {}
-        elif op == "load":
-            load_db(db, base64.b64decode(r.get("data", ""))); out = {}
-        elif op == "dump":
-            out = {"data": base64.b64encode(dump_db(db)).decode()}
+            db = dbs.pop(name, None)
+            if db is not None:
+                db.close()
+            out = {}
         else:
-            cur = db.execute(r["sql"], [dec(a) for a in r.get("args", [])])
-            cols = [d[0] for d in cur.description] if cur.description else []
-            rows = fetch_rows(cur) if cur.description else []
-            ch, last = db.execute("select changes(), last_insert_rowid()").fetchone()
-            out = {"cols": cols, "rows": rows, "changes": ch, "last": last}
+            db = dbs.get(name)
+            if db is None:
+                if len(dbs) >= MAX_OPEN_DBS:
+                    raise sqlite3.DatabaseError(f"maximum open SQLite databases ({MAX_OPEN_DBS}) exceeded")
+                db = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+                harden(db)
+                dbs[name] = db
+            steps[0] = 0
+            if op == "load":
+                load_db(db, base64.b64decode(r.get("data", ""))); out = {}
+            elif op == "dump":
+                out = {"data": base64.b64encode(dump_db(db)).decode()}
+            else:
+                cur = db.execute(r["sql"], [dec(a) for a in r.get("args", [])])
+                cols = [d[0] for d in cur.description] if cur.description else []
+                rows = fetch_rows(cur) if cur.description else []
+                ch, last = db.execute("select changes(), last_insert_rowid()").fetchone()
+                out = {"cols": cols, "rows": rows, "changes": ch, "last": last}
     except sqlite3.IntegrityError as e:
         out = {"err": str(e), "kind": "constraint"}
     except Exception as e:
