@@ -1384,8 +1384,8 @@ mod tests {
         let dead_view = alloc(&mut vm, "Landroid/view/View;");
         let dead_tag = alloc_str(&mut vm, "dead_tag");
         let dead_listener = alloc(&mut vm, "LListener;");
-        vm.view_props
-            .insert((dead_view, "tag".into()), Value::Obj(dead_tag));
+        let tag_key = (dead_view, "tag".into());
+        vm.view_props.insert(tag_key, Value::Obj(dead_tag));
         vm.attach_listeners.insert(dead_view, vec![dead_listener]);
 
         let dead_obs = alloc(&mut vm, "Landroid/view/ViewTreeObserver;");
@@ -1403,8 +1403,8 @@ mod tests {
         let dead_res_data = alloc(&mut vm, "Landroid/content/Intent;");
         let dead_disp = alloc(&mut vm, "LDisp;");
         let dead_cb = alloc(&mut vm, "LCb;");
-        vm.activity_results
-            .insert(dead_act, (-1, Some(dead_res_data)));
+        let dead_res = (-1, Some(dead_res_data));
+        vm.activity_results.insert(dead_act, dead_res);
         vm.back_dispatchers.insert(dead_act, dead_disp);
         vm.back_callbacks.insert(dead_disp, vec![(1, dead_cb)]);
 
@@ -1418,14 +1418,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        vm.statics
-            .insert(("LKeep;".into(), "i".into()), Value::Obj(live_intent));
+        let k_intent = ("LKeep;".into(), "i".into());
+        vm.statics.insert(k_intent, Value::Obj(live_intent));
 
         let live_sub = alloc(&mut vm, "Ljava/util/ArrayList;");
         let live_parent = alloc(&mut vm, "Ljava/util/ArrayList;");
         vm.fw.sublists.insert(live_sub, (live_parent, 0, 1));
-        vm.statics
-            .insert(("LKeep;".into(), "s".into()), Value::Obj(live_sub));
+        let k_sub = ("LKeep;".into(), "s".into());
+        vm.statics.insert(k_sub, Value::Obj(live_sub));
 
         vm.gc();
 

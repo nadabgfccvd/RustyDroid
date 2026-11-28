@@ -533,9 +533,11 @@ pub(crate) fn instance_intrinsic(
             put(vm, recv, "bb_pos", Value::Int(pos + 2))?;
             Value::Int(decode(vm, recv, &b) as u16 as i16 as i32)
         }
-        ("getShort", "(I)S") => Value::Int(
-            decode(vm, recv, &read_bytes(vm, recv, int_arg(args, 0), 2)?) as u16 as i16 as i32,
-        ),
+        ("getShort", "(I)S") => {
+            Value::Int(
+                decode(vm, recv, &read_bytes(vm, recv, int_arg(args, 0), 2)?) as u16 as i16 as i32,
+            )
+        }
         ("putShort", "(S)Ljava/nio/ByteBuffer;") => {
             let e = encode(vm, recv, int_arg(args, 0) as u16 as u64, 2);
             write_bytes_rel(vm, recv, pos, &e[..2])?;
@@ -897,10 +899,8 @@ mod tests {
             "Ljava/nio/BufferOverflowException;"
         );
         // Absolute index still throws IndexOutOfBoundsException.
-        assert_eq!(
-            exc_class(call_inst(&mut vm, buf, "getInt", "(I)I", &[Value::Int(0)])),
-            "Ljava/lang/IndexOutOfBoundsException;"
-        );
+        let abs_get = call_inst(&mut vm, buf, "getInt", "(I)I", &[Value::Int(0)]);
+        assert_eq!(exc_class(abs_get), "Ljava/lang/IndexOutOfBoundsException;");
         // Self-put throws IllegalArgumentException.
         assert_eq!(
             exc_class(call_inst(

@@ -294,12 +294,8 @@ pub(crate) fn instance_intrinsic(
             } else {
                 (0, all.len() as i32)
             };
-            if off < 0
-                || len < 0
-                || off
-                    .checked_add(len)
-                    .is_none_or(|end| end as usize > all.len())
-            {
+            let end = off.checked_add(len);
+            if off < 0 || len < 0 || end.is_none_or(|e| e as usize > all.len()) {
                 return Err(VmExit::Exception(Throwable::new(
                     "Ljava/lang/IndexOutOfBoundsException;",
                     format!("off={off} len={len} alen={}", all.len()),
