@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795771033538,
+  "lastUpdate": 1795901269109,
   "repoUrl": "https://github.com/nadabgfccvd/RustyDroid",
   "entries": {
     "rd-dex parse tables": [
@@ -7971,6 +7971,42 @@ window.BENCHMARK_DATA = {
             "name": "parse_field_ids_20k",
             "value": 1849,
             "range": "± 76",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "117041552+nadabgfccvd@users.noreply.github.com",
+            "name": "nadabgfccvd",
+            "username": "nadabgfccvd"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bb6f9fd51e3d165bce79a743b619d93069b95f31",
+          "message": "fix: harden WASM/NDK/render/JIT/agent, expand tests, sync docs & extract rd-stub-tables (#674)\n\n* fix: harden WASM/NDK/render/JIT/agent, add tests, sync docs, extract rd-stub-tables\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: import StrId in rd-vm stub tables, fix rd-jni DivRemLit32 test, tidy fmt\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: use Engine::new(vec![], VmConfig::default()) in jkeystore test + diag fmt/clippy\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: fix rt.map arity in libc_more test, apply rustfmt, revert temp ci diag\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* chore(diag): print failing test names from workspace and native suites\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* chore(diag): emit raw tail of failing test runs\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix(rd-render): cap Canvas::new allocation at 64 MiB before Pixmap::new, revert temp ci diag\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n---------\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>",
+          "timestamp": "2026-11-28T18:26:55-03:00",
+          "tree_id": "06c9b214080c788867a66ac6318df1b25847179d",
+          "url": "https://github.com/nadabgfccvd/RustyDroid/commit/bb6f9fd51e3d165bce79a743b619d93069b95f31"
+        },
+        "date": 1795901267780,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "parse_method_ids_20k",
+            "value": 3403,
+            "range": "± 52",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "parse_field_ids_20k",
+            "value": 3404,
+            "range": "± 31",
             "unit": "ns/iter"
           }
         ]
