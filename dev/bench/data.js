@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795901269109,
+  "lastUpdate": 1795905638963,
   "repoUrl": "https://github.com/nadabgfccvd/RustyDroid",
   "entries": {
     "rd-dex parse tables": [
@@ -8007,6 +8007,42 @@ window.BENCHMARK_DATA = {
             "name": "parse_field_ids_20k",
             "value": 3404,
             "range": "± 31",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "117041552+nadabgfccvd@users.noreply.github.com",
+            "name": "nadabgfccvd",
+            "username": "nadabgfccvd"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "eccd11ab1abbc4546d582fed1bd5abf7b75b707c",
+          "message": "Harden VM/NDK/APK/agent edge cases and sync security docs (#675)\n\n* Harden VM/NDK/APK/agent edge cases and sync security docs\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Fix static_intrinsic arity in jcrypto tests and rustfmt formatting\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Match rustfmt formatting in jcollections and jcrypto tests\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Fix remaining rustfmt formatting in libc_more, jcollections, and jcrypto\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* temp: print cargo fmt diff annotation\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Apply exact rustfmt fixes in jcrypto tests and revert temp CI log\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n---------\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>",
+          "timestamp": "2026-11-28T19:40:00-03:00",
+          "tree_id": "560b45f641f7fc03d235ac9e502526368d8a81bb",
+          "url": "https://github.com/nadabgfccvd/RustyDroid/commit/eccd11ab1abbc4546d582fed1bd5abf7b75b707c"
+        },
+        "date": 1795905637034,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "parse_method_ids_20k",
+            "value": 3858,
+            "range": "± 35",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "parse_field_ids_20k",
+            "value": 3863,
+            "range": "± 18",
             "unit": "ns/iter"
           }
         ]
