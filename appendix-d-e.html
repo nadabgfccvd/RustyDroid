@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "rust";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-e6c8a853.js";
+            window.path_to_searchindex_js = "searchindex-7adebd5e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b1665057.js"></script>
@@ -757,8 +757,10 @@ captura não foi confirmada. <code>ImageAnalysis</code> (modo Código) não foi 
 <ul>
 <li>o arquivo cifrado em <code>files/rd_encrypted/&lt;nome em hex&gt;.enc</code>, em formato de texto (<code>RDENC1</code>, uma linha por
 valor com IV e <code>ciphertext||tag</code> em hex), regravado a cada <code>commit</code>/<code>apply</code> e na criação;</li>
-<li>a chave do AndroidKeyStore em <code>files/rd_keystore/&lt;alias em hex&gt;.key</code>, gravada em <code>generateKey</code> e apagada
-em <code>deleteEntry</code>.</li>
+<li>a chave do AndroidKeyStore no armazenamento host-only do VFS da sessão (<code>jfile::write_keystore_key</code>,
+fora de <code>files/</code> e inacessível ao guest), gravada em <code>generateKey</code> e apagada em <code>deleteEntry</code> (no S20
+original ficava em <code>files/rd_keystore/&lt;alias em hex&gt;.key</code>; foi movida para o armazenamento host-only para
+impedir leitura pelo guest).</li>
 </ul>
 </li>
 <li><strong>Recarga</strong>: <code>create</code> recarrega a chave e o arquivo do VFS quando a Engine não os tem em memória.
