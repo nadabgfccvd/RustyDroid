@@ -163,9 +163,12 @@ fn read_bytes_with(
 ) -> Result<Vec<u8>, VmExit> {
     check_range_with(vm, buf, index, n, exc_class)?;
     let off = geti(vm, buf, "bb_off", 0);
-    (0..n)
-        .map(|k| byte_at(vm, buf, backing_index(off, index, k, exc_class)?))
-        .collect()
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let idx = backing_index(off, index, k, exc_class)?;
+        out.push(byte_at(vm, buf, idx)?);
+    }
+    Ok(out)
 }
 
 fn read_bytes(vm: &Engine, buf: ObjRef, index: i32, n: usize) -> Result<Vec<u8>, VmExit> {
@@ -194,7 +197,13 @@ fn write_bytes_with(
 }
 
 fn write_bytes(vm: &mut Engine, buf: ObjRef, index: i32, data: &[u8]) -> Result<(), VmExit> {
-    write_bytes_with(vm, buf, index, data, "Ljava/lang/IndexOutOfBoundsException;")
+    write_bytes_with(
+        vm,
+        buf,
+        index,
+        data,
+        "Ljava/lang/IndexOutOfBoundsException;",
+    )
 }
 
 fn write_bytes_rel(vm: &mut Engine, buf: ObjRef, pos: i32, data: &[u8]) -> Result<(), VmExit> {
@@ -720,7 +729,8 @@ mod tests {
         sig: &str,
         args: &[Value],
     ) -> Result<Value, VmExit> {
-        static_intrinsic(vm, class, name, sig, args).map(|o| o.unwrap())
+        let res = static_intrinsic(vm, class, name, sig, args)?;
+        Ok(res.unwrap())
     }
 
     fn call_inst(
@@ -730,7 +740,8 @@ mod tests {
         sig: &str,
         args: &[Value],
     ) -> Result<Value, VmExit> {
-        instance_intrinsic(vm, BYTE_BUFFER, BYTE_BUFFER, name, sig, recv, args).map(|o| o.unwrap())
+        let res = instance_intrinsic(vm, BYTE_BUFFER, BYTE_BUFFER, name, sig, recv, args)?;
+        Ok(res.unwrap())
     }
 
     fn obj_of(v: Value) -> ObjRef {
@@ -937,9 +948,7 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(
-            exc_class(call_inst(&mut vm, ro, "compact", "()Ljava/nio/ByteBuffer;", &[])),
-            "Ljava/nio/ReadOnlyBufferException;"
-        );
+        let compact = call_inst(&mut vm, ro, "compact", "()Ljava/nio/ByteBuffer;", &[]);
+        assert_eq!(exc_class(compact), "Ljava/nio/ReadOnlyBufferException;");
     }
 }

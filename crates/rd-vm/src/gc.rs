@@ -506,7 +506,7 @@ impl Engine {
                     cand.push(parent);
                 }
                 if let Some(meta) = self.intent_meta.get(&r) {
-                    for v in [
+                    let fields = [
                         &meta.action,
                         &meta.data,
                         &meta.mime,
@@ -514,10 +514,8 @@ impl Engine {
                         &meta.component_obj,
                         &meta.identifier,
                         &meta.selector,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
+                    ];
+                    for v in fields.into_iter().flatten() {
                         if let Value::Obj(x) = v {
                             cand.push(*x);
                         }
