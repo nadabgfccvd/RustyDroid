@@ -43,3 +43,17 @@ path = "fuzz_targets/apk_full.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "xapk"
+path = "fuzz_targets/xapk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "paged_zip"
+path = "fuzz_targets/paged_zip.rs"
+test = false
+doc = false
+bench = false

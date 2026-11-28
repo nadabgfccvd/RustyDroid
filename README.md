@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"/>
   <img src="https://img.shields.io/badge/spec-v2.1-8A2BE2" alt="Spec v2.1"/>
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform: Linux x86_64"/>
-  <img src="https://img.shields.io/badge/API-26%20%E2%86%92%2036-brightgreen" alt="Android API 26→36"/>
+  <img src="https://img.shields.io/badge/API-9%20%E2%86%92%2036-brightgreen" alt="Android API 9→36"/>
   <img src="https://img.shields.io/badge/built%20with-AI%20assistance-FF6F00" alt="Built with AI assistance"/>
 </p>
 
@@ -64,12 +64,13 @@ safe; WeakHashMap keys are weak. `runtime_health` reports minor/major cycles,
 weak-key clearing, heap peaks and pauses. Device budgets still need Moto E5
 validation. See [docs/gc.md](docs/gc.md).
 
-### ⚙️ Experimental integer leaf JIT
+### ⚙️ Experimental Cranelift JIT
 
 Cranelift is optional and **off by default**: build `rd-cli` with `--features
-jit`, then set `RD_JIT=on`. Only hot static straight-line integer leaf methods
+jit`, then set `RD_JIT=on`. Hot static integer/long/float/double methods
+(including branches, loops, and primitive arrays with transactional write-back)
 compile; everything else stays interpreted, with fuel enforcement unchanged.
-This first backend is tested on x86_64, not an ARMv7/Moto E5 JIT claim.
+This backend is tested on x86_64, not an ARMv7/Moto E5 JIT claim.
 See [ADR 007](docs/adr/007-cranelift-leaf-jit.md).
 
 ## C/C++/Rust APKs and full MCP execution (opt-in)

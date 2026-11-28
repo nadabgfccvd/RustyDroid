@@ -85,14 +85,14 @@ fn arr_of(vm: &Engine, buf: ObjRef) -> Result<ObjRef, VmExit> {
     }
 }
 
-fn byte_at(vm: &Engine, buf: ObjRef, index: i32) -> Result<u8, VmExit> {
+fn byte_at(vm: &Engine, buf: ObjRef, index: usize) -> Result<u8, VmExit> {
     let arr = arr_of(vm, buf)?;
     let (elems, _) = vm
         .heap
         .as_array_elems(arr)
         .map_err(|m| exc("Ljava/lang/IndexOutOfBoundsException;", &m))?;
     elems
-        .get(index as usize)
+        .get(index)
         .and_then(|v| v.as_int().ok())
         .map(|i| i as u8)
         .ok_or_else(|| {
@@ -103,19 +103,24 @@ fn byte_at(vm: &Engine, buf: ObjRef, index: i32) -> Result<u8, VmExit> {
         })
 }
 
-fn set_byte(vm: &mut Engine, buf: ObjRef, index: i32, v: u8) -> Result<(), VmExit> {
+fn check_writable(vm: &Engine, buf: ObjRef) -> Result<(), VmExit> {
     if geti(vm, buf, "bb_ro", 0) != 0 {
         return Err(exc(
             "Ljava/nio/ReadOnlyBufferException;",
-            "put em buffer read-only",
+            "escrita em buffer read-only",
         ));
     }
+    Ok(())
+}
+
+fn set_byte(vm: &mut Engine, buf: ObjRef, index: usize, v: u8) -> Result<(), VmExit> {
+    check_writable(vm, buf)?;
     let arr = arr_of(vm, buf)?;
     let elems = vm
         .heap
         .array_elems_mut(arr)
         .map_err(|m| exc("Ljava/lang/IndexOutOfBoundsException;", &m))?;
-    let slot = elems.get_mut(index as usize).ok_or_else(|| {
+    let slot = elems.get_mut(index).ok_or_else(|| {
         exc(
             "Ljava/lang/IndexOutOfBoundsException;",
             "escrita fora do buffer",
@@ -125,32 +130,75 @@ fn set_byte(vm: &mut Engine, buf: ObjRef, index: i32, v: u8) -> Result<(), VmExi
     Ok(())
 }
 
-fn check_range(vm: &Engine, buf: ObjRef, index: i32, size: i32) -> Result<(), VmExit> {
-    let lim = geti(vm, buf, "bb_lim", 0);
-    if index < 0 || index > lim - size {
-        return Err(exc(
-            "Ljava/lang/IndexOutOfBoundsException;",
-            "índice fora dos limites do buffer",
-        ));
+fn check_range_with(
+    vm: &Engine,
+    buf: ObjRef,
+    index: i32,
+    size: usize,
+    exc_class: &str,
+) -> Result<(), VmExit> {
+    let lim = i64::from(geti(vm, buf, "bb_lim", 0));
+    let idx = i64::from(index);
+    let sz = i64::try_from(size).map_err(|_| exc(exc_class, "tamanho fora dos limites"))?;
+    if idx < 0 || lim < 0 || idx.checked_add(sz).is_none_or(|end| end > lim) {
+        return Err(exc(exc_class, "índice fora dos limites do buffer"));
     }
     Ok(())
 }
 
-fn read_bytes(vm: &Engine, buf: ObjRef, index: i32, n: usize) -> Result<Vec<u8>, VmExit> {
-    check_range(vm, buf, index, n as i32)?;
+fn backing_index(off: i32, index: i32, k: usize, exc_class: &str) -> Result<usize, VmExit> {
+    let base = i64::from(off)
+        .checked_add(i64::from(index))
+        .and_then(|v| i64::try_from(k).ok().and_then(|kk| v.checked_add(kk)))
+        .ok_or_else(|| exc(exc_class, "overflow de índice no buffer"))?;
+    usize::try_from(base).map_err(|_| exc(exc_class, "índice negativo no buffer"))
+}
+
+fn read_bytes_with(
+    vm: &Engine,
+    buf: ObjRef,
+    index: i32,
+    n: usize,
+    exc_class: &str,
+) -> Result<Vec<u8>, VmExit> {
+    check_range_with(vm, buf, index, n, exc_class)?;
     let off = geti(vm, buf, "bb_off", 0);
     (0..n)
-        .map(|k| byte_at(vm, buf, off + index + k as i32))
+        .map(|k| byte_at(vm, buf, backing_index(off, index, k, exc_class)?))
         .collect()
 }
 
-fn write_bytes(vm: &mut Engine, buf: ObjRef, index: i32, data: &[u8]) -> Result<(), VmExit> {
-    check_range(vm, buf, index, data.len() as i32)?;
+fn read_bytes(vm: &Engine, buf: ObjRef, index: i32, n: usize) -> Result<Vec<u8>, VmExit> {
+    read_bytes_with(vm, buf, index, n, "Ljava/lang/IndexOutOfBoundsException;")
+}
+
+fn read_bytes_rel(vm: &Engine, buf: ObjRef, pos: i32, n: usize) -> Result<Vec<u8>, VmExit> {
+    read_bytes_with(vm, buf, pos, n, "Ljava/nio/BufferUnderflowException;")
+}
+
+fn write_bytes_with(
+    vm: &mut Engine,
+    buf: ObjRef,
+    index: i32,
+    data: &[u8],
+    exc_class: &str,
+) -> Result<(), VmExit> {
+    check_writable(vm, buf)?;
+    check_range_with(vm, buf, index, data.len(), exc_class)?;
     let off = geti(vm, buf, "bb_off", 0);
     for (k, b) in data.iter().enumerate() {
-        set_byte(vm, buf, off + index + k as i32, *b)?;
+        let idx = backing_index(off, index, k, exc_class)?;
+        set_byte(vm, buf, idx, *b)?;
     }
     Ok(())
+}
+
+fn write_bytes(vm: &mut Engine, buf: ObjRef, index: i32, data: &[u8]) -> Result<(), VmExit> {
+    write_bytes_with(vm, buf, index, data, "Ljava/lang/IndexOutOfBoundsException;")
+}
+
+fn write_bytes_rel(vm: &mut Engine, buf: ObjRef, pos: i32, data: &[u8]) -> Result<(), VmExit> {
+    write_bytes_with(vm, buf, pos, data, "Ljava/nio/BufferOverflowException;")
 }
 
 fn encode(vm: &Engine, buf: ObjRef, v: u64, n: usize) -> [u8; 8] {
@@ -190,7 +238,8 @@ pub(crate) fn static_intrinsic(
 ) -> Result<Option<Value>, VmExit> {
     if class == BYTE_ORDER {
         return Ok(match name {
-            "nativeOrder" => Some(Value::Obj(byte_order_obj(vm, true)?)),
+            // Android ABIs (armeabi-v7a, arm64-v8a, x86, x86_64) are all little-endian.
+            "nativeOrder" => Some(Value::Obj(byte_order_obj(vm, false)?)),
             _ => None,
         });
     }
@@ -212,7 +261,7 @@ pub(crate) fn static_intrinsic(
             } else {
                 (0, len)
             };
-            if off < 0 || count < 0 || off + count > len {
+            if off < 0 || count < 0 || i64::from(off) + i64::from(count) > i64::from(len) {
                 return Err(exc(
                     "Ljava/lang/IndexOutOfBoundsException;",
                     "wrap fora dos limites",
@@ -382,16 +431,19 @@ pub(crate) fn instance_intrinsic(
             geti(vm, recv, "bb_direct", 0) != 0,
             geti(vm, recv, "bb_ro", 0) != 0,
         )?),
-        ("slice", "()Ljava/nio/ByteBuffer;") => Value::Obj(new_buffer(
-            vm,
-            vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
-            geti(vm, recv, "bb_off", 0) + pos,
-            0,
-            lim - pos,
-            lim - pos,
-            geti(vm, recv, "bb_direct", 0) != 0,
-            geti(vm, recv, "bb_ro", 0) != 0,
-        )?),
+        ("slice", "()Ljava/nio/ByteBuffer;") => {
+            let rem = (lim - pos).max(0);
+            Value::Obj(new_buffer(
+                vm,
+                vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
+                geti(vm, recv, "bb_off", 0).saturating_add(pos),
+                0,
+                rem,
+                rem,
+                geti(vm, recv, "bb_direct", 0) != 0,
+                geti(vm, recv, "bb_ro", 0) != 0,
+            )?)
+        }
         ("asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;") => Value::Obj(new_buffer(
             vm,
             vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
@@ -403,7 +455,9 @@ pub(crate) fn instance_intrinsic(
             true,
         )?),
         ("compact", "()Ljava/nio/ByteBuffer;") => {
-            let data = read_bytes(vm, recv, pos, (lim - pos).max(0) as usize)?;
+            check_writable(vm, recv)?;
+            let rem = (lim - pos).max(0) as usize;
+            let data = read_bytes(vm, recv, pos, rem)?;
             write_bytes(vm, recv, 0, &data)?;
             put(vm, recv, "bb_pos", Value::Int(data.len() as i32))?;
             put(vm, recv, "bb_lim", Value::Int(geti(vm, recv, "bb_cap", 0)))?;
@@ -411,25 +465,13 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("get", "()B") => {
-            if pos >= lim {
-                return Err(exc(
-                    "Ljava/nio/BufferUnderflowException;",
-                    "get além do limit",
-                ));
-            }
-            let b = read_bytes(vm, recv, pos, 1)?[0];
+            let b = read_bytes_rel(vm, recv, pos, 1)?[0];
             put(vm, recv, "bb_pos", Value::Int(pos + 1))?;
             Value::Int(b as i8 as i32)
         }
         ("get", "(I)B") => Value::Int(read_bytes(vm, recv, int_arg(args, 0), 1)?[0] as i8 as i32),
         ("put", "(B)Ljava/nio/ByteBuffer;") => {
-            if pos >= lim {
-                return Err(exc(
-                    "Ljava/nio/BufferOverflowException;",
-                    "put além do limit",
-                ));
-            }
-            write_bytes(vm, recv, pos, &[int_arg(args, 0) as u8])?;
+            write_bytes_rel(vm, recv, pos, &[int_arg(args, 0) as u8])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 1))?;
             obj
         }
@@ -438,7 +480,7 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("getInt", "()I") => {
-            let b = read_bytes(vm, recv, pos, 4)?;
+            let b = read_bytes_rel(vm, recv, pos, 4)?;
             put(vm, recv, "bb_pos", Value::Int(pos + 4))?;
             Value::Int(decode(vm, recv, &b) as u32 as i32)
         }
@@ -447,7 +489,7 @@ pub(crate) fn instance_intrinsic(
         }
         ("putInt", "(I)Ljava/nio/ByteBuffer;") => {
             let e = encode(vm, recv, int_arg(args, 0) as u32 as u64, 4);
-            write_bytes(vm, recv, pos, &e[..4])?;
+            write_bytes_rel(vm, recv, pos, &e[..4])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 4))?;
             obj
         }
@@ -457,7 +499,7 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("getLong", "()J") => {
-            let b = read_bytes(vm, recv, pos, 8)?;
+            let b = read_bytes_rel(vm, recv, pos, 8)?;
             put(vm, recv, "bb_pos", Value::Int(pos + 8))?;
             Value::Long(decode(vm, recv, &b) as i64)
         }
@@ -467,7 +509,7 @@ pub(crate) fn instance_intrinsic(
         ("putLong", "(J)Ljava/nio/ByteBuffer;") => {
             let v = args.first().and_then(|v| v.as_long().ok()).unwrap_or(0);
             let e = encode(vm, recv, v as u64, 8);
-            write_bytes(vm, recv, pos, &e[..8])?;
+            write_bytes_rel(vm, recv, pos, &e[..8])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 8))?;
             obj
         }
@@ -478,18 +520,16 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("getShort", "()S") => {
-            let b = read_bytes(vm, recv, pos, 2)?;
+            let b = read_bytes_rel(vm, recv, pos, 2)?;
             put(vm, recv, "bb_pos", Value::Int(pos + 2))?;
             Value::Int(decode(vm, recv, &b) as u16 as i16 as i32)
         }
-        ("getShort", "(I)S") => {
-            Value::Int(
-                decode(vm, recv, &read_bytes(vm, recv, int_arg(args, 0), 2)?) as u16 as i16 as i32,
-            )
-        }
+        ("getShort", "(I)S") => Value::Int(
+            decode(vm, recv, &read_bytes(vm, recv, int_arg(args, 0), 2)?) as u16 as i16 as i32,
+        ),
         ("putShort", "(S)Ljava/nio/ByteBuffer;") => {
             let e = encode(vm, recv, int_arg(args, 0) as u16 as u64, 2);
-            write_bytes(vm, recv, pos, &e[..2])?;
+            write_bytes_rel(vm, recv, pos, &e[..2])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 2))?;
             obj
         }
@@ -499,7 +539,7 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("getFloat", "()F") => {
-            let b = read_bytes(vm, recv, pos, 4)?;
+            let b = read_bytes_rel(vm, recv, pos, 4)?;
             put(vm, recv, "bb_pos", Value::Int(pos + 4))?;
             Value::Float(f32::from_bits(decode(vm, recv, &b) as u32))
         }
@@ -511,7 +551,7 @@ pub(crate) fn instance_intrinsic(
         ("putFloat", "(F)Ljava/nio/ByteBuffer;") => {
             let f = args.first().and_then(|v| v.as_float().ok()).unwrap_or(0.0);
             let e = encode(vm, recv, f.to_bits() as u64, 4);
-            write_bytes(vm, recv, pos, &e[..4])?;
+            write_bytes_rel(vm, recv, pos, &e[..4])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 4))?;
             obj
         }
@@ -522,7 +562,7 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("getDouble", "()D") => {
-            let b = read_bytes(vm, recv, pos, 8)?;
+            let b = read_bytes_rel(vm, recv, pos, 8)?;
             put(vm, recv, "bb_pos", Value::Int(pos + 8))?;
             Value::Double(f64::from_bits(decode(vm, recv, &b)))
         }
@@ -534,7 +574,7 @@ pub(crate) fn instance_intrinsic(
         ("putDouble", "(D)Ljava/nio/ByteBuffer;") => {
             let f = args.first().and_then(|v| v.as_double().ok()).unwrap_or(0.0);
             let e = encode(vm, recv, f.to_bits(), 8);
-            write_bytes(vm, recv, pos, &e[..8])?;
+            write_bytes_rel(vm, recv, pos, &e[..8])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 8))?;
             obj
         }
@@ -545,13 +585,13 @@ pub(crate) fn instance_intrinsic(
             obj
         }
         ("getChar", "()C") => {
-            let b = read_bytes(vm, recv, pos, 2)?;
+            let b = read_bytes_rel(vm, recv, pos, 2)?;
             put(vm, recv, "bb_pos", Value::Int(pos + 2))?;
             Value::Int(decode(vm, recv, &b) as i32)
         }
         ("putChar", "(C)Ljava/nio/ByteBuffer;") => {
             let e = encode(vm, recv, int_arg(args, 0) as u64, 2);
-            write_bytes(vm, recv, pos, &e[..2])?;
+            write_bytes_rel(vm, recv, pos, &e[..2])?;
             put(vm, recv, "bb_pos", Value::Int(pos + 2))?;
             obj
         }
@@ -559,55 +599,68 @@ pub(crate) fn instance_intrinsic(
             let Some(Value::Obj(dst)) = args.first().cloned() else {
                 return Err(exc("Ljava/lang/NullPointerException;", "get(null)"));
             };
+            let arr_len = vm
+                .heap
+                .as_array_elems(dst)
+                .map(|(e, _)| e.len() as i64)
+                .map_err(|m| exc("Ljava/lang/IndexOutOfBoundsException;", &m))?;
             let (doff, n) = if sig.contains("II") {
-                (int_arg(args, 1), int_arg(args, 2))
+                (i64::from(int_arg(args, 1)), i64::from(int_arg(args, 2)))
             } else {
-                (
-                    0,
-                    vm.heap
-                        .as_array_elems(dst)
-                        .map(|(e, _)| e.len())
-                        .unwrap_or(0) as i32,
-                )
+                (0, arr_len)
             };
-            let data = read_bytes(vm, recv, pos, n.max(0) as usize)?;
+            if doff < 0 || n < 0 || doff + n > arr_len {
+                return Err(exc(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    "Objects.checkFromIndexSize",
+                ));
+            }
+            let data = read_bytes_rel(vm, recv, pos, n as usize)?;
             let elems = vm
                 .heap
                 .array_elems_mut(dst)
                 .map_err(|m| exc("Ljava/lang/IndexOutOfBoundsException;", &m))?;
+            let base = doff as usize;
             for (k, b) in data.iter().enumerate() {
-                if let Some(slot) = elems.get_mut((doff + k as i32) as usize) {
-                    *slot = Value::Int(*b as i8 as i32);
-                }
+                elems[base + k] = Value::Int(*b as i8 as i32);
             }
-            put(vm, recv, "bb_pos", Value::Int(pos + n))?;
+            put(vm, recv, "bb_pos", Value::Int(pos + n as i32))?;
             obj
         }
         ("put", "([B)Ljava/nio/ByteBuffer;")
         | ("put", "([BII)Ljava/nio/ByteBuffer;")
         | ("put", "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;") => {
-            let data: Vec<u8> = if sig.starts_with("(Ljava") {
+            if sig.starts_with("(Ljava") {
                 let Some(Value::Obj(src)) = args.first().cloned() else {
                     return Err(exc("Ljava/lang/NullPointerException;", "put(null)"));
                 };
+                if src == recv {
+                    return Err(exc(
+                        "Ljava/lang/IllegalArgumentException;",
+                        "put(this) não é permitido",
+                    ));
+                }
+                check_writable(vm, recv)?;
                 let spos = geti(vm, src, "bb_pos", 0);
                 let slim = geti(vm, src, "bb_lim", 0);
-                let d = read_bytes(vm, src, spos, (slim - spos).max(0) as usize)?;
+                let n = (slim - spos).max(0) as usize;
+                check_range_with(vm, recv, pos, n, "Ljava/nio/BufferOverflowException;")?;
+                let d = read_bytes_rel(vm, src, spos, n)?;
+                write_bytes_rel(vm, recv, pos, &d)?;
                 put(vm, src, "bb_pos", Value::Int(slim))?;
-                d
+                put(vm, recv, "bb_pos", Value::Int(pos + d.len() as i32))?;
+                obj
             } else {
                 let Some(Value::Obj(src)) = args.first().cloned() else {
                     return Err(exc("Ljava/lang/NullPointerException;", "put(null)"));
                 };
+                check_writable(vm, recv)?;
+                let arr_len = vm
+                    .heap
+                    .as_array_elems(src)
+                    .map(|(e, _)| e.len() as i64)
+                    .map_err(|m| exc("Ljava/lang/IndexOutOfBoundsException;", &m))?;
                 let (soff, n) = if sig.contains("II") {
-                    // ByteBuffer.put(byte[], off, len): Objects.checkFromIndexSize
-                    // contra o array de origem, e BufferOverflowException se não
-                    // couber no restante do buffer (como o JDK).
-                    let arr_len = vm
-                        .heap
-                        .as_array_elems(src)
-                        .map(|(e, _)| e.len() as i64)
-                        .unwrap_or(0);
                     let (o, l) = (i64::from(int_arg(args, 1)), i64::from(int_arg(args, 2)));
                     if o < 0 || l < 0 || o + l > arr_len {
                         return Err(exc(
@@ -615,35 +668,284 @@ pub(crate) fn instance_intrinsic(
                             "Objects.checkFromIndexSize",
                         ));
                     }
-                    let lim_now = geti(vm, recv, "bb_lim", 0);
-                    if i64::from(pos) + l > i64::from(lim_now) {
-                        return Err(exc("Ljava/nio/BufferOverflowException;", "put"));
-                    }
-                    (o as i32, l as i32)
+                    (o as usize, l as usize)
                 } else {
-                    (
-                        0,
-                        vm.heap
-                            .as_array_elems(src)
-                            .map(|(e, _)| e.len())
-                            .unwrap_or(0) as i32,
-                    )
+                    (0, arr_len as usize)
                 };
+                check_range_with(vm, recv, pos, n, "Ljava/nio/BufferOverflowException;")?;
                 let (elems, _) = vm
                     .heap
                     .as_array_elems(src)
                     .map_err(|m| exc("Ljava/lang/IndexOutOfBoundsException;", &m))?;
-                elems
+                let data: Vec<u8> = elems
                     .iter()
-                    .skip(soff.max(0) as usize)
-                    .take(n.max(0) as usize)
+                    .skip(soff)
+                    .take(n)
                     .map(|v| v.as_int().map(|i| i as u8).unwrap_or(0))
-                    .collect()
-            };
-            write_bytes(vm, recv, pos, &data)?;
-            put(vm, recv, "bb_pos", Value::Int(pos + data.len() as i32))?;
-            obj
+                    .collect();
+                write_bytes_rel(vm, recv, pos, &data)?;
+                put(vm, recv, "bb_pos", Value::Int(pos + data.len() as i32))?;
+                obj
+            }
         }
         _ => return Ok(None),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::VmConfig;
+
+    fn vm() -> Engine {
+        Engine::new(Vec::new(), VmConfig::default())
+    }
+
+    fn byte_arr(vm: &mut Engine, bytes: &[u8]) -> ObjRef {
+        let arr = vm
+            .heap
+            .alloc_array_zeroed(ElemKind::Int, bytes.len(), "[B")
+            .unwrap();
+        let elems = vm.heap.array_elems_mut(arr).unwrap();
+        for (slot, b) in elems.iter_mut().zip(bytes) {
+            *slot = Value::Int(*b as i8 as i32);
+        }
+        arr
+    }
+
+    fn call_static(
+        vm: &mut Engine,
+        class: &str,
+        name: &str,
+        sig: &str,
+        args: &[Value],
+    ) -> Result<Value, VmExit> {
+        static_intrinsic(vm, class, name, sig, args).map(|o| o.unwrap())
+    }
+
+    fn call_inst(
+        vm: &mut Engine,
+        recv: ObjRef,
+        name: &str,
+        sig: &str,
+        args: &[Value],
+    ) -> Result<Value, VmExit> {
+        instance_intrinsic(vm, BYTE_BUFFER, BYTE_BUFFER, name, sig, recv, args).map(|o| o.unwrap())
+    }
+
+    fn obj_of(v: Value) -> ObjRef {
+        match v {
+            Value::Obj(r) => r,
+            other => panic!("expected Obj, got {other:?}"),
+        }
+    }
+
+    fn exc_class(res: Result<Value, VmExit>) -> String {
+        match res {
+            Err(VmExit::Exception(t)) => t.class,
+            other => panic!("expected exception, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wrap_rejects_signed_i32_overflow() {
+        let mut vm = vm();
+        let arr = byte_arr(&mut vm, &[1, 2, 3, 4]);
+        let r = call_static(
+            &mut vm,
+            BYTE_BUFFER,
+            "wrap",
+            "([BII)Ljava/nio/ByteBuffer;",
+            &[Value::Obj(arr), Value::Int(i32::MAX), Value::Int(1)],
+        );
+        assert_eq!(exc_class(r), "Ljava/lang/IndexOutOfBoundsException;");
+    }
+
+    #[test]
+    fn get_array_validates_bounds_and_never_rewinds_position() {
+        let mut vm = vm();
+        let src = byte_arr(&mut vm, &[10, 20, 30, 40]);
+        let buf = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_BUFFER,
+                "wrap",
+                "([B)Ljava/nio/ByteBuffer;",
+                &[Value::Obj(src)],
+            )
+            .unwrap(),
+        );
+        let dst = byte_arr(&mut vm, &[0, 0]);
+        // Negative count must throw IndexOutOfBoundsException and leave position at 0.
+        let r = call_inst(
+            &mut vm,
+            buf,
+            "get",
+            "([BII)Ljava/nio/ByteBuffer;",
+            &[Value::Obj(dst), Value::Int(0), Value::Int(-3)],
+        );
+        assert_eq!(exc_class(r), "Ljava/lang/IndexOutOfBoundsException;");
+        assert_eq!(
+            call_inst(&mut vm, buf, "position", "()I", &[]).unwrap(),
+            Value::Int(0)
+        );
+        // Out-of-bounds offset + length on dst must throw IndexOutOfBoundsException.
+        let r = call_inst(
+            &mut vm,
+            buf,
+            "get",
+            "([BII)Ljava/nio/ByteBuffer;",
+            &[Value::Obj(dst), Value::Int(i32::MAX), Value::Int(2)],
+        );
+        assert_eq!(exc_class(r), "Ljava/lang/IndexOutOfBoundsException;");
+        // Requesting more bytes than remaining throws BufferUnderflowException.
+        let big = byte_arr(&mut vm, &[0; 8]);
+        let r = call_inst(
+            &mut vm,
+            buf,
+            "get",
+            "([B)Ljava/nio/ByteBuffer;",
+            &[Value::Obj(big)],
+        );
+        assert_eq!(exc_class(r), "Ljava/nio/BufferUnderflowException;");
+    }
+
+    #[test]
+    fn native_order_is_little_endian() {
+        let mut vm = vm();
+        let order = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_ORDER,
+                "nativeOrder",
+                "()Ljava/nio/ByteOrder;",
+                &[],
+            )
+            .unwrap(),
+        );
+        assert_eq!(geti(&vm, order, "bb_big_endian", -1), 0);
+
+        let buf = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_BUFFER,
+                "allocate",
+                "(I)Ljava/nio/ByteBuffer;",
+                &[Value::Int(4)],
+            )
+            .unwrap(),
+        );
+        call_inst(
+            &mut vm,
+            buf,
+            "order",
+            "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;",
+            &[Value::Obj(order)],
+        )
+        .unwrap();
+        call_inst(
+            &mut vm,
+            buf,
+            "putInt",
+            "(I)Ljava/nio/ByteBuffer;",
+            &[Value::Int(0x0102_0304)],
+        )
+        .unwrap();
+        call_inst(&mut vm, buf, "flip", "()Ljava/nio/Buffer;", &[]).unwrap();
+        assert_eq!(
+            call_inst(&mut vm, buf, "get", "()B", &[]).unwrap(),
+            Value::Int(0x04)
+        );
+    }
+
+    #[test]
+    fn relative_ops_throw_underflow_overflow_and_reject_self_put() {
+        let mut vm = vm();
+        let buf = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_BUFFER,
+                "allocate",
+                "(I)Ljava/nio/ByteBuffer;",
+                &[Value::Int(2)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            exc_class(call_inst(&mut vm, buf, "getInt", "()I", &[])),
+            "Ljava/nio/BufferUnderflowException;"
+        );
+        assert_eq!(
+            exc_class(call_inst(
+                &mut vm,
+                buf,
+                "putInt",
+                "(I)Ljava/nio/ByteBuffer;",
+                &[Value::Int(1)],
+            )),
+            "Ljava/nio/BufferOverflowException;"
+        );
+        // Absolute index still throws IndexOutOfBoundsException.
+        assert_eq!(
+            exc_class(call_inst(&mut vm, buf, "getInt", "(I)I", &[Value::Int(0)])),
+            "Ljava/lang/IndexOutOfBoundsException;"
+        );
+        // Self-put throws IllegalArgumentException.
+        assert_eq!(
+            exc_class(call_inst(
+                &mut vm,
+                buf,
+                "put",
+                "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
+                &[Value::Obj(buf)],
+            )),
+            "Ljava/lang/IllegalArgumentException;"
+        );
+        // Overflowing put(ByteBuffer) does not advance src position.
+        let src = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_BUFFER,
+                "allocate",
+                "(I)Ljava/nio/ByteBuffer;",
+                &[Value::Int(4)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            exc_class(call_inst(
+                &mut vm,
+                buf,
+                "put",
+                "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
+                &[Value::Obj(src)],
+            )),
+            "Ljava/nio/BufferOverflowException;"
+        );
+        assert_eq!(
+            call_inst(&mut vm, src, "position", "()I", &[]).unwrap(),
+            Value::Int(0)
+        );
+        // Read-only compact throws ReadOnlyBufferException.
+        let ro = obj_of(
+            call_inst(
+                &mut vm,
+                buf,
+                "asReadOnlyBuffer",
+                "()Ljava/nio/ByteBuffer;",
+                &[],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            exc_class(call_inst(
+                &mut vm,
+                ro,
+                "compact",
+                "()Ljava/nio/ByteBuffer;",
+                &[],
+            )),
+            "Ljava/nio/ReadOnlyBufferException;"
+        );
+    }
 }

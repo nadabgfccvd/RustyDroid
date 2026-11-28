@@ -54,6 +54,12 @@ jobs:
           - package: rd-apk-fuzz
             crate_dir: crates/rd-apk
             target: apk_full
+          - package: rd-apk-fuzz
+            crate_dir: crates/rd-apk
+            target: xapk
+          - package: rd-apk-fuzz
+            crate_dir: crates/rd-apk
+            target: paged_zip
           - package: rd-dex-fuzz
             crate_dir: crates/rd-dex
             target: dex

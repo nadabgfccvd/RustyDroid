@@ -294,13 +294,20 @@ pub(crate) fn instance_intrinsic(
             } else {
                 (0, all.len() as i32)
             };
-            if off < 0 || len < 0 || off as usize + len as usize > all.len() {
+            if off < 0
+                || len < 0
+                || off
+                    .checked_add(len)
+                    .is_none_or(|end| end as usize > all.len())
+            {
                 return Err(VmExit::Exception(Throwable::new(
                     "Ljava/lang/IndexOutOfBoundsException;",
                     format!("off={off} len={len} alen={}", all.len()),
                 )));
             }
-            write_all(vm, fd, &all[off as usize..(off + len) as usize])?;
+            let start = off as usize;
+            let end = start + len as usize;
+            write_all(vm, fd, &all[start..end])?;
             Value::Null
         }
         ("writeInt", "(I)V") => {
@@ -465,5 +472,24 @@ mod tests {
         let f = new_raf(&mut vm, "/data/raf/s.bin", "rw").unwrap();
         let e = call(&mut vm, f, "seek", "(J)V", &[Value::Long(-1)]).unwrap_err();
         assert_eq!(exc_class(e), "Ljava/io/IOException;");
+    }
+
+    #[test]
+    fn write_rejects_signed_i32_overflow() {
+        let mut vm = vm();
+        let f = new_raf(&mut vm, "/data/raf/ovf.bin", "rw").unwrap();
+        let arr = vm
+            .heap
+            .alloc_array_zeroed(crate::heap::ElemKind::Int, 4, "[B")
+            .unwrap();
+        let e = call(
+            &mut vm,
+            f,
+            "write",
+            "([BII)V",
+            &[Value::Obj(arr), Value::Int(i32::MAX), Value::Int(1)],
+        )
+        .unwrap_err();
+        assert_eq!(exc_class(e), "Ljava/lang/IndexOutOfBoundsException;");
     }
 }
