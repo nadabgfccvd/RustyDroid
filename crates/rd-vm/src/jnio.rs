@@ -402,7 +402,9 @@ pub(crate) fn instance_intrinsic(
         }
         ("isReadOnly", "()Z") => Value::Int(geti(vm, recv, "bb_ro", 0)),
         ("isDirect", "()Z") => Value::Int(geti(vm, recv, "bb_direct", 0)),
-        ("hasArray", "()Z") => Value::Int((geti(vm, recv, "bb_direct", 0) == 0) as i32),
+        ("hasArray", "()Z") => Value::Int(
+            (geti(vm, recv, "bb_direct", 0) == 0 && geti(vm, recv, "bb_ro", 0) == 0) as i32,
+        ),
         ("array", "()Ljava/lang/Object;") | ("array", "()[B") => {
             if geti(vm, recv, "bb_direct", 0) != 0 {
                 return Err(exc(
@@ -418,7 +420,21 @@ pub(crate) fn instance_intrinsic(
             }
             vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null)
         }
-        ("arrayOffset", "()I") => Value::Int(geti(vm, recv, "bb_off", 0)),
+        ("arrayOffset", "()I") => {
+            if geti(vm, recv, "bb_direct", 0) != 0 {
+                return Err(exc(
+                    "Ljava/lang/UnsupportedOperationException;",
+                    "buffer direto não tem arrayOffset",
+                ));
+            }
+            if geti(vm, recv, "bb_ro", 0) != 0 {
+                return Err(exc(
+                    "Ljava/nio/ReadOnlyBufferException;",
+                    "arrayOffset() em read-only",
+                ));
+            }
+            Value::Int(geti(vm, recv, "bb_off", 0))
+        }
         ("order", "()Ljava/nio/ByteOrder;") => {
             Value::Obj(byte_order_obj(vm, geti(vm, recv, "bb_big", 1) != 0)?)
         }
@@ -430,16 +446,20 @@ pub(crate) fn instance_intrinsic(
             put(vm, recv, "bb_big", Value::Int(big as i32))?;
             obj
         }
-        ("duplicate", "()Ljava/nio/ByteBuffer;") => Value::Obj(new_buffer(
-            vm,
-            vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
-            geti(vm, recv, "bb_off", 0),
-            pos,
-            lim,
-            geti(vm, recv, "bb_cap", 0),
-            geti(vm, recv, "bb_direct", 0) != 0,
-            geti(vm, recv, "bb_ro", 0) != 0,
-        )?),
+        ("duplicate", "()Ljava/nio/ByteBuffer;") => {
+            let dup = new_buffer(
+                vm,
+                vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
+                geti(vm, recv, "bb_off", 0),
+                pos,
+                lim,
+                geti(vm, recv, "bb_cap", 0),
+                geti(vm, recv, "bb_direct", 0) != 0,
+                geti(vm, recv, "bb_ro", 0) != 0,
+            )?;
+            put(vm, dup, "bb_mark", Value::Int(geti(vm, recv, "bb_mark", -1)))?;
+            Value::Obj(dup)
+        }
         ("slice", "()Ljava/nio/ByteBuffer;") => {
             let rem = (lim - pos).max(0);
             Value::Obj(new_buffer(
@@ -453,16 +473,20 @@ pub(crate) fn instance_intrinsic(
                 geti(vm, recv, "bb_ro", 0) != 0,
             )?)
         }
-        ("asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;") => Value::Obj(new_buffer(
-            vm,
-            vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
-            geti(vm, recv, "bb_off", 0),
-            pos,
-            lim,
-            geti(vm, recv, "bb_cap", 0),
-            geti(vm, recv, "bb_direct", 0) != 0,
-            true,
-        )?),
+        ("asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;") => {
+            let ro = new_buffer(
+                vm,
+                vm.heap.get_field(recv, "bb_arr").unwrap_or(Value::Null),
+                geti(vm, recv, "bb_off", 0),
+                pos,
+                lim,
+                geti(vm, recv, "bb_cap", 0),
+                geti(vm, recv, "bb_direct", 0) != 0,
+                true,
+            )?;
+            put(vm, ro, "bb_mark", Value::Int(geti(vm, recv, "bb_mark", -1)))?;
+            Value::Obj(ro)
+        }
         ("compact", "()Ljava/nio/ByteBuffer;") => {
             check_writable(vm, recv)?;
             let rem = (lim - pos).max(0) as usize;
@@ -950,5 +974,84 @@ mod tests {
         );
         let compact = call_inst(&mut vm, ro, "compact", "()Ljava/nio/ByteBuffer;", &[]);
         assert_eq!(exc_class(compact), "Ljava/nio/ReadOnlyBufferException;");
+    }
+
+    #[test]
+    fn has_array_array_offset_and_mark_preservation() {
+        let mut vm = Engine::new(vec![], VmConfig::default());
+        let buf = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_BUFFER,
+                "allocate",
+                "(I)Ljava/nio/ByteBuffer;",
+                &[Value::Int(8)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            call_inst(&mut vm, buf, "hasArray", "()Z", &[]).unwrap(),
+            Value::Int(1)
+        );
+        assert_eq!(
+            call_inst(&mut vm, buf, "arrayOffset", "()I", &[]).unwrap(),
+            Value::Int(0)
+        );
+
+        call_inst(&mut vm, buf, "position", "(I)Ljava/nio/Buffer;", &[Value::Int(2)]).unwrap();
+        call_inst(&mut vm, buf, "mark", "()Ljava/nio/Buffer;", &[]).unwrap();
+        call_inst(&mut vm, buf, "position", "(I)Ljava/nio/Buffer;", &[Value::Int(5)]).unwrap();
+
+        let dup = obj_of(
+            call_inst(&mut vm, buf, "duplicate", "()Ljava/nio/ByteBuffer;", &[]).unwrap(),
+        );
+        call_inst(&mut vm, dup, "reset", "()Ljava/nio/Buffer;", &[]).unwrap();
+        assert_eq!(
+            call_inst(&mut vm, dup, "position", "()I", &[]).unwrap(),
+            Value::Int(2)
+        );
+
+        let ro = obj_of(
+            call_inst(
+                &mut vm,
+                buf,
+                "asReadOnlyBuffer",
+                "()Ljava/nio/ByteBuffer;",
+                &[],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            call_inst(&mut vm, ro, "hasArray", "()Z", &[]).unwrap(),
+            Value::Int(0)
+        );
+        assert_eq!(
+            exc_class(call_inst(&mut vm, ro, "arrayOffset", "()I", &[])),
+            "Ljava/nio/ReadOnlyBufferException;"
+        );
+        call_inst(&mut vm, ro, "reset", "()Ljava/nio/Buffer;", &[]).unwrap();
+        assert_eq!(
+            call_inst(&mut vm, ro, "position", "()I", &[]).unwrap(),
+            Value::Int(2)
+        );
+
+        let direct = obj_of(
+            call_static(
+                &mut vm,
+                BYTE_BUFFER,
+                "allocateDirect",
+                "(I)Ljava/nio/ByteBuffer;",
+                &[Value::Int(8)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            call_inst(&mut vm, direct, "hasArray", "()Z", &[]).unwrap(),
+            Value::Int(0)
+        );
+        assert_eq!(
+            exc_class(call_inst(&mut vm, direct, "arrayOffset", "()I", &[])),
+            "Ljava/lang/UnsupportedOperationException;"
+        );
     }
 }

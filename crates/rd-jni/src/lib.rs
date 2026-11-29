@@ -347,4 +347,91 @@ mod tests {
         assert!(r.get(g).is_err());
         assert_eq!(r.get(c).unwrap(), &Handle::Object(42));
     }
+    #[test]
+    fn references_enforce_limits_and_root_frame_guards() {
+        let mut r = References::default();
+        assert_eq!(r.pop(0).unwrap_err().code, "JNI_INVALID_FRAME");
+        assert_eq!(r.duplicate(0, false).unwrap(), 0);
+        assert_eq!(r.duplicate(0, true).unwrap(), 0);
+        assert!(r.same(0, 0).unwrap());
+
+        let local = r.insert(Handle::Object(7)).unwrap();
+        let global = r.duplicate(local, true).unwrap();
+        assert!(!r.same(0, local).unwrap());
+        assert!(!r.same(local, 0).unwrap());
+
+        // delete_local ignores globals and delete_global ignores locals.
+        r.delete_local(global);
+        assert_eq!(r.get(global).unwrap(), &Handle::Object(7));
+        r.delete_global(local);
+        assert_eq!(r.get(local).unwrap(), &Handle::Object(7));
+
+        // Frame stack depth limit is 512 (including the root frame).
+        for _ in 1..512 {
+            r.push().unwrap();
+        }
+        assert_eq!(r.push().unwrap_err().code, "JNI_LOCAL_OVERFLOW");
+        let temp = r.insert(Handle::Object(99)).unwrap();
+        assert_eq!(r.pop(0).unwrap(), 0);
+        assert!(r.get(temp).is_err());
+        assert_eq!(r.get(global).unwrap(), &Handle::Object(7));
+        for _ in 1..511 {
+            assert_eq!(r.pop(0).unwrap(), 0);
+        }
+        assert_eq!(r.pop(0).unwrap_err().code, "JNI_INVALID_FRAME");
+
+        // Reference table budget caps at References::MAX.
+        let mut capped = References::default();
+        for i in 0..References::MAX {
+            capped.insert(Handle::Object(i as u32)).unwrap();
+        }
+        assert_eq!(
+            capped.insert(Handle::Object(0)).unwrap_err().code,
+            "JNI_LOCAL_OVERFLOW"
+        );
+    }
+    #[test]
+    fn modified_utf8_surrogates_and_malformed_inputs() {
+        let rocket = encode_modified_utf8("🚀");
+        assert_eq!(rocket, [0xed, 0xa0, 0xbd, 0xed, 0xba, 0x80]);
+        assert_eq!(decode_modified_utf8(&rocket).unwrap(), "🚀");
+        assert_eq!(encode_modified_utf8("\0"), [0xc0, 0x80]);
+        assert_eq!(decode_modified_utf8(&[0xc0, 0x80]).unwrap(), "\0");
+
+        for bad in [
+            &[0x80][..],
+            &[0xc2, 0x20],
+            &[0xe0, 0x80, 0x80],
+            &[0xe0, 0x9f, 0xbf],
+            &[0xe1, 0x80],
+            &[0xe1, 0x80, 0x20],
+            &[0xed, 0xb0, 0x80],
+            &[0xed, 0xba, 0x80, 0xed, 0xa0, 0xbd],
+        ] {
+            let err = decode_modified_utf8(bad).unwrap_err();
+            assert_eq!(err.code, "JNI_ENCODING", "bad input: {bad:02x?}");
+        }
+    }
+    #[test]
+    fn descriptor_and_mangle_edge_cases() {
+        let (args, ret) = descriptor("(ZBCSIJFD[[[Ljava/lang/Object;)[I").unwrap();
+        assert_eq!(args.len(), 9);
+        assert_eq!(args[8], "[[[Ljava/lang/Object;");
+        assert_eq!(ret, "[I");
+        for bad in [
+            "I",
+            "(Ljava/lang/String)V",
+            "(L[a;)V",
+            "(L(a;)V",
+            "()L;",
+            "()[[V",
+        ] {
+            assert_eq!(descriptor(bad).unwrap_err().code, "JNI_SIGNATURE", "{bad}");
+        }
+        assert_eq!(
+            symbols("org/example/Foo", "bar", "()V").unwrap_err().code,
+            "JNI_SIGNATURE"
+        );
+        assert_eq!(mangle("🚀"), "_0d83d_0de80");
+    }
 }

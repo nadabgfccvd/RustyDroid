@@ -1041,21 +1041,31 @@ const CONFLICT: [&str; 6] = [
     " OR REPLACE",
 ];
 
+fn conflict_clause(code: i32) -> Result<&'static str, VmExit> {
+    usize::try_from(code)
+        .ok()
+        .and_then(|idx| CONFLICT.get(idx).copied())
+        .ok_or_else(|| {
+            Throwable::new(
+                "Ljava/lang/IllegalArgumentException;",
+                format!("Invalid conflict algorithm: {code}"),
+            )
+            .into()
+        })
+}
+
 fn insert(
     vm: &mut Engine,
     db: &str,
     table: &str,
     hack: Option<String>,
     cv: Vec<(String, Sv)>,
-    conflict: usize,
+    conflict: &str,
 ) -> Result<i64, VmExit> {
     let (sql, args) = if cv.is_empty() {
         let col = hack.unwrap_or_default();
         (
-            format!(
-                "INSERT{} INTO {table}({col}) VALUES (NULL)",
-                CONFLICT[conflict.min(5)]
-            ),
+            format!("INSERT{conflict} INTO {table}({col}) VALUES (NULL)"),
             Vec::new(),
         )
     } else {
@@ -1063,8 +1073,7 @@ fn insert(
         let marks = vec!["?"; cv.len()].join(",");
         (
             format!(
-                "INSERT{} INTO {table}({}) VALUES ({marks})",
-                CONFLICT[conflict.min(5)],
+                "INSERT{conflict} INTO {table}({}) VALUES ({marks})",
                 cols.join(",")
             ),
             cv.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
@@ -1180,10 +1189,10 @@ fn db_intrinsic(
             let cv = content_values(vm, args.get(2));
             let conflict = match name {
                 "insertWithOnConflict" => {
-                    args.get(3).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize
+                    conflict_clause(args.get(3).and_then(|v| v.as_int().ok()).unwrap_or(0))?
                 }
-                "replace" | "replaceOrThrow" => 5,
-                _ => 0,
+                "replace" | "replaceOrThrow" => CONFLICT[5],
+                _ => CONFLICT[0],
             };
             let r = insert(vm, db, &table, hack, cv, conflict);
             match (r, name) {
@@ -1205,16 +1214,12 @@ fn db_intrinsic(
                 .into());
             }
             let conflict = if name == "updateWithOnConflict" {
-                args.get(4).and_then(|v| v.as_int().ok()).unwrap_or(0) as usize
+                conflict_clause(args.get(4).and_then(|v| v.as_int().ok()).unwrap_or(0))?
             } else {
-                0
+                CONFLICT[0]
             };
             let set: Vec<String> = cv.iter().map(|(k, _)| format!("{k}=?")).collect();
-            let mut sql = format!(
-                "UPDATE{} {table} SET {}",
-                CONFLICT[conflict.min(5)],
-                set.join(",")
-            );
+            let mut sql = format!("UPDATE{conflict} {table} SET {}", set.join(","));
             if let Some(w) = s(2).filter(|w| !w.is_empty()) {
                 sql.push_str(" WHERE ");
                 sql.push_str(&w);
@@ -2113,6 +2118,75 @@ mod tests {
         assert!(
             matches!(res, Err(VmExit::Exception(_))),
             "PRAGMA page_size must be denied to keep MAX_DB_PAGES memory bound intact, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn conflict_algorithm_rejects_out_of_range_values() {
+        assert_eq!(conflict_clause(0).unwrap(), "");
+        assert_eq!(conflict_clause(4).unwrap(), " OR IGNORE");
+        assert_eq!(conflict_clause(5).unwrap(), " OR REPLACE");
+        for bad in [-1, i32::MIN, 6, i32::MAX] {
+            let err = conflict_clause(bad).unwrap_err();
+            match err {
+                VmExit::Exception(t) => {
+                    assert_eq!(t.class, "Ljava/lang/IllegalArgumentException;");
+                }
+                other => panic!("expected IllegalArgumentException for {bad}, got {other:?}"),
+            }
+        }
+
+        let mut vm = Engine::new(Vec::new(), crate::VmConfig::default());
+        let db = new_db(&mut vm, ":memory:conflict_bounds_test").unwrap();
+        let tbl = Value::Obj(
+            crate::intrinsics::alloc_string(&mut vm, "items".to_string()).unwrap(),
+        );
+        let cv = vm
+            .heap
+            .alloc_instance("Landroid/content/ContentValues;".to_string(), Vec::new())
+            .unwrap();
+        let k = Value::Obj(crate::intrinsics::alloc_string(&mut vm, "k".to_string()).unwrap());
+        let v = Value::Obj(crate::intrinsics::alloc_string(&mut vm, "v".to_string()).unwrap());
+        vm.invoke_instance(
+            cv,
+            "put",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[k, v],
+        )
+        .unwrap();
+
+        let ins = instance_intrinsic(
+            &mut vm,
+            DB,
+            DB,
+            "insertWithOnConflict",
+            "(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;I)J",
+            db,
+            &[tbl.clone(), Value::Null, Value::Obj(cv), Value::Int(-1)],
+        );
+        assert!(
+            matches!(
+                ins,
+                Err(VmExit::Exception(ref t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+            ),
+            "insertWithOnConflict(-1) must throw IllegalArgumentException, got {ins:?}"
+        );
+
+        let upd = instance_intrinsic(
+            &mut vm,
+            DB,
+            DB,
+            "updateWithOnConflict",
+            "(Ljava/lang/String;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;I)I",
+            db,
+            &[tbl, Value::Obj(cv), Value::Null, Value::Null, Value::Int(-1)],
+        );
+        assert!(
+            matches!(
+                upd,
+                Err(VmExit::Exception(ref t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+            ),
+            "updateWithOnConflict(-1) must throw IllegalArgumentException, got {upd:?}"
         );
     }
 }

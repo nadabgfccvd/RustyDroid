@@ -226,40 +226,82 @@ pub(crate) fn parse_pattern(p: &str) -> Pat {
     }
 }
 
-/// Rounds `x` to `digits` fraction digits with a JDK RoundingMode name.
-fn round(x: f64, digits: i32, mode: &str) -> String {
-    let digits = digits.clamp(0, 17) as usize;
+/// Rounds non-negative finite magnitude `x` (with original sign `neg`) to
+/// `digits` fraction digits using a JDK `RoundingMode` name.
+///
+/// Uses decimal digits directly from Rust's exact shortest scientific
+/// representation instead of `x * 10^digits` so large doubles never overflow
+/// to `"inf"`, near-halfway values are not skewed by floating-point epsilon
+/// hacks, and directed modes (`FLOOR`/`CEILING`) honor `neg`.
+fn round(x: f64, neg: bool, digits: i32, mode: &str) -> String {
+    let digits = digits.clamp(0, MAX_FRAC_DIGITS) as usize;
     if mode == "HALF_EVEN" {
-        // Rust's formatter rounds the exact binary value half-to-even.
-        return format!("{:.*}", digits, x);
+        // Rust's formatter rounds the exact binary value half-to-even without
+        // intermediate scaling overflow.
+        return format!("{x:.digits$}");
     }
-    let scale = 10f64.powi(digits as i32);
-    let v = x * scale;
-    let r = match mode {
-        "HALF_UP" => {
-            let f = v.abs().floor();
-            let up = v.abs() - f >= 0.5 - 1e-9;
-            (f + up as i32 as f64).copysign(v)
+    let sci = format!("{x:e}");
+    let (mant, exp_str) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp_str.parse().unwrap_or(0);
+    let sig: Vec<u8> = mant
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b - b'0')
+        .collect();
+    let mut int_len = if exp >= 0 { (exp as usize) + 1 } else { 1 };
+    let mut buf = vec![0u8; int_len + digits];
+    let mut d_first = 0u8;
+    let mut rest_nonzero = false;
+    let base = (int_len as i64 - 1) - i64::from(exp);
+    for (k, &d) in sig.iter().enumerate() {
+        let slot = base + k as i64;
+        if slot >= 0 && (slot as usize) < buf.len() {
+            buf[slot as usize] = d;
+        } else if slot == buf.len() as i64 {
+            d_first = d;
+        } else if slot > buf.len() as i64 && d != 0 {
+            rest_nonzero = true;
         }
-        "HALF_DOWN" => {
-            let f = v.abs().floor();
-            let up = v.abs() - f > 0.5 + 1e-9;
-            (f + up as i32 as f64).copysign(v)
-        }
-        "DOWN" => v.trunc(),
-        "UP" => {
-            let t = v.trunc();
-            if (v - t).abs() > 1e-9 {
-                t + v.signum()
+    }
+    let has_tail = d_first != 0 || rest_nonzero;
+    let inc = match mode {
+        "HALF_UP" => d_first >= 5,
+        "HALF_DOWN" => d_first > 5 || (d_first == 5 && rest_nonzero),
+        "DOWN" => false,
+        "UP" => has_tail,
+        "FLOOR" => neg && has_tail,
+        "CEILING" => !neg && has_tail,
+        _ => d_first >= 5,
+    };
+    if inc {
+        let mut carry = 1u8;
+        for slot in buf.iter_mut().rev() {
+            let sum = *slot + carry;
+            if sum >= 10 {
+                *slot = sum - 10;
+                carry = 1;
             } else {
-                t
+                *slot = sum;
+                carry = 0;
+                break;
             }
         }
-        "FLOOR" => v.floor(),
-        "CEILING" => v.ceil(),
-        _ => v.round(),
-    };
-    format!("{:.*}", digits, r / scale)
+        if carry > 0 {
+            buf.insert(0, carry);
+            int_len += 1;
+        }
+    }
+    let mut out = String::with_capacity(buf.len() + usize::from(digits > 0));
+    for &d in &buf[..int_len] {
+        out.push((b'0' + d) as char);
+    }
+    if digits > 0 {
+        out.push('.');
+        for &d in &buf[int_len..] {
+            out.push((b'0' + d) as char);
+        }
+    }
+    out
 }
 
 pub(crate) struct Fmt {
@@ -279,7 +321,7 @@ pub(crate) fn format_number(f: &Fmt, x: f64) -> String {
     if v.is_infinite() {
         return format!("{}∞{}", if neg { "-" } else { "" }, "");
     }
-    let s = round(v, f.pat.max_frac, &f.rounding);
+    let s = round(v, neg, f.pat.max_frac, &f.rounding);
     let (ip, fp) = s.split_once('.').unwrap_or((&s, ""));
     assemble_number(f, neg, ip, fp)
 }
@@ -1029,5 +1071,47 @@ mod tests {
             format_long_exact(&f("#,##0.##", '.', ','), -1234567),
             format_number(&f("#,##0.##", '.', ','), -1234567.0)
         );
+    }
+
+    #[test]
+    fn directed_rounding_honors_sign_and_avoids_overflow_or_epsilon_skew() {
+        let with_mode = |pat: &str, mode: &str| Fmt {
+            pat: parse_pattern(pat),
+            dec: '.',
+            group: ',',
+            grouping_used: false,
+            rounding: mode.into(),
+        };
+        // FLOOR rounds toward -∞, CEILING toward +∞.
+        assert_eq!(format_number(&with_mode("0", "FLOOR"), 1.2), "1");
+        assert_eq!(format_number(&with_mode("0", "FLOOR"), -1.2), "-2");
+        assert_eq!(format_number(&with_mode("0", "FLOOR"), -1.0), "-1");
+        assert_eq!(format_number(&with_mode("0", "CEILING"), 1.2), "2");
+        assert_eq!(format_number(&with_mode("0", "CEILING"), -1.2), "-1");
+        assert_eq!(format_number(&with_mode("0", "CEILING"), -1.0), "-1");
+        assert_eq!(format_number(&with_mode("0", "DOWN"), -1.9), "-1");
+        assert_eq!(format_number(&with_mode("0", "UP"), -1.1), "-2");
+        assert_eq!(format_number(&with_mode("0", "UP"), 1.0), "1");
+
+        // Near-halfway values must not be skewed by a 1e-9 epsilon.
+        assert_eq!(
+            format_number(&with_mode("0", "HALF_UP"), 0.499_999_999_5),
+            "0"
+        );
+        assert_eq!(format_number(&with_mode("0", "HALF_UP"), 0.5), "1");
+        assert_eq!(format_number(&with_mode("0", "HALF_DOWN"), 0.5), "0");
+        assert_eq!(
+            format_number(&with_mode("0", "HALF_DOWN"), 0.500_000_000_1),
+            "1"
+        );
+
+        // Carry propagation across decimal and integer digits.
+        assert_eq!(format_number(&with_mode("0.0", "HALF_UP"), 9.99), "10.0");
+
+        // Large finite doubles must not overflow x * 10^digits to "inf".
+        let big = format_number(&with_mode("0.0000", "HALF_UP"), 1e305);
+        assert!(big.starts_with('1'));
+        assert!(big.ends_with(".0000"));
+        assert!(!big.contains("inf"));
     }
 }

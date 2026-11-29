@@ -146,3 +146,97 @@ fn issue_374_append_replacement_uses_stored_groups_not_a_new_search() {
         .unwrap();
     assert_eq!(text(&e, out), "[ab]");
 }
+
+#[test]
+fn append_replacement_twice_throws_ioobe_without_panicking() {
+    let mut e = engine(64 * 1024 * 1024);
+    let m = matcher(&mut e, "ab", "xxabzz");
+    assert_eq!(
+        e.invoke_instance(m, "find", "()Z", &[]).unwrap(),
+        Value::Int(1)
+    );
+    let sb = e.new_instance("Ljava/lang/StringBuilder;").unwrap();
+    let rep = s(&mut e, "Y");
+    e.invoke_instance(
+        m,
+        "appendReplacement",
+        "(Ljava/lang/StringBuilder;Ljava/lang/String;)Ljava/util/regex/Matcher;",
+        &[Value::Obj(sb), rep.clone()],
+    )
+    .unwrap();
+    let second = e.invoke_instance(
+        m,
+        "appendReplacement",
+        "(Ljava/lang/StringBuilder;Ljava/lang/String;)Ljava/util/regex/Matcher;",
+        &[Value::Obj(sb), rep],
+    );
+    assert_eq!(
+        exception_class(second),
+        "Ljava/lang/IndexOutOfBoundsException;"
+    );
+}
+
+#[test]
+fn looking_at_and_matches_reset_append_position_before_append_replacement() {
+    let mut e = engine(64 * 1024 * 1024);
+    let m = matcher(&mut e, "[a-z]+", "abc 123 def");
+    assert_eq!(
+        e.invoke_instance(m, "find", "()Z", &[]).unwrap(),
+        Value::Int(1)
+    );
+    assert_eq!(
+        e.invoke_instance(m, "find", "()Z", &[]).unwrap(),
+        Value::Int(1)
+    );
+    let sb1 = e.new_instance("Ljava/lang/StringBuilder;").unwrap();
+    let rep = s(&mut e, "X");
+    e.invoke_instance(
+        m,
+        "appendReplacement",
+        "(Ljava/lang/StringBuilder;Ljava/lang/String;)Ljava/util/regex/Matcher;",
+        &[Value::Obj(sb1), rep.clone()],
+    )
+    .unwrap();
+    // st.append is now 11 ("abc 123 def".len()); lookingAt matches at offset 0.
+    assert_eq!(
+        e.invoke_instance(m, "lookingAt", "()Z", &[]).unwrap(),
+        Value::Int(1)
+    );
+    let sb2 = e.new_instance("Ljava/lang/StringBuilder;").unwrap();
+    e.invoke_instance(
+        m,
+        "appendReplacement",
+        "(Ljava/lang/StringBuilder;Ljava/lang/String;)Ljava/util/regex/Matcher;",
+        &[Value::Obj(sb2), rep],
+    )
+    .unwrap();
+    let out = e
+        .invoke_instance(sb2, "toString", "()Ljava/lang/String;", &[])
+        .unwrap();
+    assert_eq!(text(&e, out), "X");
+}
+
+#[test]
+fn reset_char_sequence_charges_heap_budget_and_use_pattern_checks_type() {
+    let mut e = engine(2 * 1024 * 1024);
+    let m = matcher(&mut e, "a", "a");
+    let non_pattern = s(&mut e, "not a pattern");
+    let bad = e.invoke_instance(
+        m,
+        "usePattern",
+        "(Ljava/util/regex/Pattern;)Ljava/util/regex/Matcher;",
+        &[non_pattern],
+    );
+    assert_eq!(exception_class(bad), "Ljava/lang/ClassCastException;");
+
+    // Allocate an input that fits once in the 2 MiB budget, then resetting a
+    // matcher onto it must charge the mirrored input copy and trip OOME.
+    let big = s(&mut e, &"a".repeat(1_100_000));
+    let res = e.invoke_instance(
+        m,
+        "reset",
+        "(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;",
+        &[big],
+    );
+    assert_eq!(exception_class(res), "Ljava/lang/OutOfMemoryError;");
+}
