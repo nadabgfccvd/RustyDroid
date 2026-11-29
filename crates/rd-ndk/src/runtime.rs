@@ -2646,7 +2646,9 @@ for raw in sys.stdin:
         let aligned = rt.read_word(out_ptr)?;
         assert_eq!(aligned % 64, 0);
         rt.write(aligned, b"ALGN")?;
-        let grown = rt.libc("realloc", &mk(vec![aligned, 128, 0, 0, 0, 0]))?.bits;
+        let grown = rt
+            .libc("realloc", &mk(vec![aligned, 128, 0, 0, 0, 0]))?
+            .bits;
         assert_ne!(grown, 0);
         assert_eq!(rt.read(grown, 4)?, b"ALGN");
         assert_eq!(rt.libc("free", &mk(vec![grown, 0, 0, 0, 0, 0]))?.bits, 0);

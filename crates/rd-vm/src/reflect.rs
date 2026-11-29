@@ -475,9 +475,17 @@ pub(crate) fn dispatch_proxy(
     if ret == "V" {
         Ok(Some(Value::Null))
     } else {
-        let v = unbox(vm, ret, &res)?;
         // Dalvik consumers expect narrowed primitive bit patterns (notably
         // `boolean` from a boxed `Integer` returned by a handler).
+        let v = match (ret, &res) {
+            ("Z" | "B" | "S" | "C", Value::Obj(b))
+                if vm.heap.class_of(*b).ok() == Some("Ljava/lang/Integer;") =>
+            {
+                let raw = vm.heap.get_field(*b, "value")?;
+                Value::Int(crate::value::narrow_i32(raw.as_int()?, ret))
+            }
+            _ => unbox(vm, ret, &res)?,
+        };
         Ok(Some(match ret {
             "Z" | "B" | "S" | "C" => Value::Int(crate::value::narrow_i32(v.as_int()?, ret)),
             _ => v,

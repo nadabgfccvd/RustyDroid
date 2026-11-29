@@ -291,10 +291,7 @@ pub(crate) fn instance_intrinsic(
         }
         "floor" | "ceiling" | "lower" | "higher" if !is_map => {
             match nav(vm, recv, false, &a0, name)? {
-                Some(i) => keys(vm, recv, false)
-                    .get(i)
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                Some(i) => keys(vm, recv, false).get(i).cloned().unwrap_or(Value::Null),
                 None => Value::Null,
             }
         }

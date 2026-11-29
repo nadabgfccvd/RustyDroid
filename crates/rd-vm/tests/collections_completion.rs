@@ -307,16 +307,29 @@ fn reentrant_comparator_clearing_pq_and_treemap_does_not_panic() {
         .unwrap();
     let pq_cmp = vm
         .heap
-        .alloc_instance(pq_cmp_cls.to_string(), vec![("target".into(), Value::Obj(pq))])
+        .alloc_instance(
+            pq_cmp_cls.to_string(),
+            vec![("target".into(), Value::Obj(pq))],
+        )
         .unwrap();
-    vm.invoke_instance(pq, "<init>", "(Ljava/util/Comparator;)V", &[Value::Obj(pq_cmp)])
-        .unwrap();
+    vm.invoke_instance(
+        pq,
+        "<init>",
+        "(Ljava/util/Comparator;)V",
+        &[Value::Obj(pq_cmp)],
+    )
+    .unwrap();
     let a = Value::Obj(vm.heap.alloc_string("a".to_string()).unwrap());
     let b_val = Value::Obj(vm.heap.alloc_string("b".to_string()).unwrap());
     vm.invoke_instance(pq, "add", "(Ljava/lang/Object;)Z", std::slice::from_ref(&a))
         .unwrap();
-    vm.invoke_instance(pq, "add", "(Ljava/lang/Object;)Z", std::slice::from_ref(&b_val))
-        .expect("re-entrant PriorityQueue.add must not panic");
+    vm.invoke_instance(
+        pq,
+        "add",
+        "(Ljava/lang/Object;)Z",
+        std::slice::from_ref(&b_val),
+    )
+    .expect("re-entrant PriorityQueue.add must not panic");
 
     let tm = vm
         .heap
@@ -324,10 +337,18 @@ fn reentrant_comparator_clearing_pq_and_treemap_does_not_panic() {
         .unwrap();
     let tm_cmp = vm
         .heap
-        .alloc_instance(tm_cmp_cls.to_string(), vec![("target".into(), Value::Obj(tm))])
+        .alloc_instance(
+            tm_cmp_cls.to_string(),
+            vec![("target".into(), Value::Obj(tm))],
+        )
         .unwrap();
-    vm.invoke_instance(tm, "<init>", "(Ljava/util/Comparator;)V", &[Value::Obj(tm_cmp)])
-        .unwrap();
+    vm.invoke_instance(
+        tm,
+        "<init>",
+        "(Ljava/util/Comparator;)V",
+        &[Value::Obj(tm_cmp)],
+    )
+    .unwrap();
     let sig_put = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
     let sig_get = "(Ljava/lang/Object;)Ljava/lang/Object;";
     vm.invoke_instance(tm, "put", sig_put, &[a.clone(), b_val.clone()])

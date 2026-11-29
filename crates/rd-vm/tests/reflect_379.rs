@@ -119,7 +119,14 @@ fn method_invoke_rejects_wrong_receiver_and_bad_primitive_wrappers() {
     let cls = b.class(CLS, "Ljava/lang/Object;");
     // int takeInt(int x) { return x; } -> p0 = this, p1 = x; return p1
     let take_int_code = b.code(2, 2, 0, op11x(0x0f, 1));
-    b.r#virtual(cls, "takeInt", "I", vec!["I"], ACC_PUBLIC, Some(take_int_code));
+    b.r#virtual(
+        cls,
+        "takeInt",
+        "I",
+        vec!["I"],
+        ACC_PUBLIC,
+        Some(take_int_code),
+    );
     let dex = Dex::parse(b.finish()).expect("DEX");
     let mut vm = Engine::new(vec![dex], VmConfig::default());
 
@@ -225,7 +232,11 @@ fn method_invoke_rejects_wrong_receiver_and_bad_primitive_wrappers() {
         .heap
         .alloc_instance("Ljava/lang/reflect/Method;".to_string(), vec![])
         .unwrap();
-    for (f, val) in [("rd_decl", CLS), ("rd_name", "broken"), ("rd_sig", "(Lno_semi")] {
+    for (f, val) in [
+        ("rd_decl", CLS),
+        ("rd_name", "broken"),
+        ("rd_sig", "(Lno_semi"),
+    ] {
         let s = vm.heap.alloc_string(val.to_string()).unwrap();
         vm.heap.put_field(bad_m, f, Value::Obj(s)).unwrap();
     }

@@ -1294,7 +1294,10 @@ impl Runtime {
                 // (s, c, slen): como strrchr; c == 0 aponta para o NUL final.
                 let s = self.c_string(a[0])?;
                 if s.len() as u64 >= a[2] {
-                    return Err(RdError::new("NATIVE_ABORT", "__strrchr_chk: buffer overflow"));
+                    return Err(RdError::new(
+                        "NATIVE_ABORT",
+                        "__strrchr_chk: buffer overflow",
+                    ));
                 }
                 let c = a[1] as u8;
                 let at = if c == 0 {
@@ -1846,7 +1849,10 @@ mod tests {
         let tv_sec = i32::from_le_bytes(raw[0..4].try_into().unwrap());
         let tv_usec = i32::from_le_bytes(raw[4..8].try_into().unwrap());
         assert!(tv_sec > 0, "tv_sec must be populated");
-        assert!((0..1_000_000).contains(&tv_usec), "tv_usec out of range: {tv_usec}");
+        assert!(
+            (0..1_000_000).contains(&tv_usec),
+            "tv_usec out of range: {tv_usec}"
+        );
         assert_eq!(
             &raw[8..12],
             &[0xDE, 0xAD, 0xBE, 0xEF],
