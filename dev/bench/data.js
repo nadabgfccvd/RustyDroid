@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795958591564,
+  "lastUpdate": 1795963763478,
   "repoUrl": "https://github.com/nadabgfccvd/RustyDroid",
   "entries": {
     "rd-dex parse tables": [
@@ -8115,6 +8115,42 @@ window.BENCHMARK_DATA = {
             "name": "parse_field_ids_20k",
             "value": 3289,
             "range": "± 6",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "117041552+nadabgfccvd@users.noreply.github.com",
+            "name": "nadabgfccvd",
+            "username": "nadabgfccvd"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7a2495b9cb0f0ad828064e38e1713884910f16fd",
+          "message": "fix: harden WebKit cookies, NDK ABI/fortify, keystore GCM, reflection, collections, and Maven CI (#678)\n\n* fix: harden WebKit cookies, NDK ABI/fortify, keystore GCM, reflection, collections, and Maven CI\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix(reflect,fmt): preserve proxy Integer narrowing and apply rustfmt\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix(scripts): add Maven Central GCS mirror fallback and User-Agent\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n---------\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>",
+          "timestamp": "2026-11-29T11:48:41-03:00",
+          "tree_id": "2b39d63f9327d3ce850ed5b6c674eca6c4d8c0b0",
+          "url": "https://github.com/nadabgfccvd/RustyDroid/commit/7a2495b9cb0f0ad828064e38e1713884910f16fd"
+        },
+        "date": 1795963760899,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "parse_method_ids_20k",
+            "value": 3506,
+            "range": "± 29",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "parse_field_ids_20k",
+            "value": 3496,
+            "range": "± 12",
             "unit": "ns/iter"
           }
         ]
