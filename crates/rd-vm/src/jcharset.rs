@@ -1156,6 +1156,10 @@ fn char_buffer_static(
     Ok(Some(cb))
 }
 
+fn elem_char(elems: &[Value], at: usize) -> i32 {
+    elems.get(at).and_then(|v| v.as_int().ok()).unwrap_or(0) & 0xFFFF
+}
+
 fn char_buffer_instance(
     vm: &mut Engine,
     name: &str,
@@ -1470,12 +1474,9 @@ fn char_buffer_instance(
             let mut h: i32 = 1;
             if let Some(arr) = b.arr {
                 let (elems, _) = vm.heap.as_array_elems(arr)?;
+                let base = b.at(b.pos) as usize;
                 for k in (0..remaining.max(0) as usize).rev() {
-                    let c = elems
-                        .get(b.at(b.pos) as usize + k)
-                        .and_then(|v| v.as_int().ok())
-                        .unwrap_or(0)
-                        & 0xFFFF;
+                    let c = elem_char(elems, base + k);
                     h = h.wrapping_mul(31).wrapping_add(c);
                 }
             }
@@ -1487,22 +1488,16 @@ fn char_buffer_instance(
             };
             let ob = char_buf(vm, other);
             let orem = ob.remaining();
-            let n = remaining.min(orem).max(0) as usize;
+            let n = usize::try_from(remaining.min(orem)).unwrap_or(0);
             let mut cmp = remaining - orem;
             if let (Some(a1), Some(a2)) = (b.arr, ob.arr) {
                 let (e1, _) = vm.heap.as_array_elems(a1)?;
                 let (e2, _) = vm.heap.as_array_elems(a2)?;
+                let b1 = b.at(b.pos) as usize;
+                let b2 = ob.at(ob.pos) as usize;
                 for k in 0..n {
-                    let x = e1
-                        .get(b.at(b.pos) as usize + k)
-                        .and_then(|v| v.as_int().ok())
-                        .unwrap_or(0)
-                        & 0xFFFF;
-                    let y = e2
-                        .get(ob.at(ob.pos) as usize + k)
-                        .and_then(|v| v.as_int().ok())
-                        .unwrap_or(0)
-                        & 0xFFFF;
+                    let x = elem_char(e1, b1 + k);
+                    let y = elem_char(e2, b2 + k);
                     if x != y {
                         cmp = x - y;
                         break;
@@ -1979,7 +1974,7 @@ mod tests {
         let ha = cb_call(&mut vm, cb, "hasArray", "()Z", &[]);
         assert_eq!(ha, Value::Int(0));
         let put_sig = "(C)Ljava/nio/CharBuffer;";
-        let put_arg = [Value::Int('z' as i32)];
+        let put_arg = [Value::Int(i32::from(b'z'))];
         let put_res = instance_intrinsic(&mut vm, CHAR_BUFFER, "put", put_sig, cb, &put_arg);
         assert!(matches!(
             put_res,
@@ -1993,7 +1988,7 @@ mod tests {
         let len = cb_call(&mut vm, cb, "length", "()I", &[]);
         assert_eq!(len, Value::Int(3));
         let c0 = cb_call(&mut vm, cb, "charAt", "(I)C", &[Value::Int(0)]);
-        assert_eq!(c0, Value::Int('c' as i32));
+        assert_eq!(c0, Value::Int(i32::from(b'c')));
         let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(3)]);
         assert!(matches!(
             oob,

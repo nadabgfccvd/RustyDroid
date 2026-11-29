@@ -1132,8 +1132,7 @@ fn sig_bytes(vm: &mut Engine, args: &[Value], sig: &str) -> Result<Option<Vec<u8
         })?;
         return Ok(Some(slice));
     }
-    if let Value::Obj(o) = first {
-        let o = *o;
+    if let Value::Obj(o) = *first {
         if vm.heap.as_array_elems(o).is_ok() {
             return Ok(Some(bytes_of(vm, first)));
         }

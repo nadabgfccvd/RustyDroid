@@ -121,26 +121,24 @@ fn arraycopy(
         return Ok(());
     }
     let chunk: Vec<Value> = vm.heap.as_array_elems(s)?.0[sp as usize..(sp + len) as usize].to_vec();
-    if !s_prim && !d_prim && sd != dd {
-        let dst_elem = &dd[1..];
-        if dst_elem != "Ljava/lang/Object;" {
-            let mut bad: Option<(usize, String)> = None;
-            for (i, item) in chunk.iter().enumerate() {
-                if let Value::Obj(r) = item {
-                    let cls = vm.heap.class_of(*r)?;
-                    if !vm.cp.is_subtype(cls, dst_elem) {
-                        bad = Some((i, cls.to_string()));
-                        break;
-                    }
+    if !s_prim && !d_prim && sd != dd && dd != "[Ljava/lang/Object;" {
+        let dst_elem = dd.strip_prefix('[').unwrap_or(dd);
+        let mut bad: Option<(usize, String)> = None;
+        for (i, item) in chunk.iter().enumerate() {
+            if let Value::Obj(r) = item {
+                let cls = vm.heap.class_of(*r)?;
+                if !vm.cp.is_subtype(cls, dst_elem) {
+                    bad = Some((i, cls.to_string()));
+                    break;
                 }
             }
-            if let Some((i, cls)) = bad {
-                if i > 0 {
-                    let out = vm.heap.array_elems_mut(d)?;
-                    out[dp as usize..dp as usize + i].clone_from_slice(&chunk[..i]);
-                }
-                return Err(exc(ASE, format!("cannot store {cls} into {dd}")));
+        }
+        if let Some((i, cls)) = bad {
+            if i > 0 {
+                let out = vm.heap.array_elems_mut(d)?;
+                out[dp as usize..dp as usize + i].clone_from_slice(&chunk[..i]);
             }
+            return Err(exc(ASE, format!("cannot store {cls} into {dd}")));
         }
     }
     let out = vm.heap.array_elems_mut(d)?;

@@ -294,14 +294,10 @@ fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serd
                     Some(crate::framework::HostObj::Map { entries }) => {
                         let mut map = serde_json::Map::new();
                         for (k, val) in entries {
-                            let key = match k {
-                                Value::Obj(ko) => vm
-                                    .heap
-                                    .as_str(*ko)
-                                    .map(str::to_string)
-                                    .unwrap_or_default(),
-                                _ => continue,
+                            let Value::Obj(ko) = k else {
+                                continue;
                             };
+                            let key = vm.heap.as_str(*ko).unwrap_or_default().to_string();
                             map.insert(key, from_value_depth(vm, val, false, depth + 1));
                         }
                         return serde_json::Value::Object(map);
@@ -898,11 +894,12 @@ fn array_instance(
         }
         "getInt" | "optInt" => {
             if name == "optInt" {
-                get_opt(&arr, idx)
-                    .filter(|v| !v.is_null())
-                    .and_then(|v| as_int(v).ok())
-                    .map(Value::Int)
-                    .unwrap_or_else(|| Value::Int(int_arg(args, 1)))
+                Value::Int(
+                    get_opt(&arr, idx)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_int(v).ok())
+                        .unwrap_or_else(|| int_arg(args, 1)),
+                )
             } else {
                 Value::Int(as_int(&arr[check(idx, arr.len())?])?)
             }
@@ -946,11 +943,13 @@ fn array_instance(
         }
         "getBoolean" | "optBoolean" => {
             if name == "optBoolean" {
-                get_opt(&arr, idx)
-                    .filter(|v| !v.is_null())
-                    .and_then(|v| as_boolean(v).ok())
-                    .map(|b| Value::Int(i32::from(b)))
-                    .unwrap_or_else(|| Value::Int(int_arg(args, 1)))
+                Value::Int(
+                    get_opt(&arr, idx)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_boolean(v).ok())
+                        .map(i32::from)
+                        .unwrap_or_else(|| int_arg(args, 1)),
+                )
             } else {
                 Value::Int(i32::from(as_boolean(&arr[check(idx, arr.len())?])?))
             }
@@ -1092,7 +1091,7 @@ fn tokener_next_json(vm: &mut Engine, tok: ObjRef) -> Option<serde_json::Value> 
     let rest: String = chars[pos..].iter().collect();
     let de = serde_json::Deserializer::from_str(&rest);
     let mut stream = de.into_iter::<serde_json::Value>();
-    let val = stream.next().and_then(|r| r.ok())?;
+    let val = stream.next()?.ok()?;
     let used = stream.byte_offset();
     // Byte offset → char offset.
     let consumed = rest
