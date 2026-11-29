@@ -1152,7 +1152,8 @@ fn char_buffer_static(
     } else {
         (0, len)
     };
-    Ok(Some(char_buffer_fields(vm, arr, off, 0, count, len - off, false)?))
+    let cb = char_buffer_fields(vm, arr, off, 0, count, len - off, false)?;
+    Ok(Some(cb))
 }
 
 fn char_buffer_instance(
@@ -1976,8 +1977,10 @@ mod tests {
     fn char_buffer_char_sequence_marks_hash_compare_and_readonly() {
         let mut vm = Engine::new(Vec::new(), VmConfig::default());
         let cb = cb_wrap(&mut vm, "abcdef");
-        assert_eq!(cb_call(&mut vm, cb, "isReadOnly", "()Z", &[]), Value::Int(1));
-        assert_eq!(cb_call(&mut vm, cb, "hasArray", "()Z", &[]), Value::Int(0));
+        let ro = cb_call(&mut vm, cb, "isReadOnly", "()Z", &[]);
+        assert_eq!(ro, Value::Int(1));
+        let ha = cb_call(&mut vm, cb, "hasArray", "()Z", &[]);
+        assert_eq!(ha, Value::Int(0));
         let put_sig = "(C)Ljava/nio/CharBuffer;";
         let put_arg = [Value::Int('z' as i32)];
         let put_res = instance_intrinsic(&mut vm, CHAR_BUFFER, "put", put_sig, cb, &put_arg);
@@ -1990,11 +1993,10 @@ mod tests {
         let buf_sig = "(I)Ljava/nio/Buffer;";
         cb_call(&mut vm, cb, "position", buf_sig, &[Value::Int(2)]);
         cb_call(&mut vm, cb, "limit", buf_sig, &[Value::Int(5)]);
-        assert_eq!(cb_call(&mut vm, cb, "length", "()I", &[]), Value::Int(3));
-        assert_eq!(
-            cb_call(&mut vm, cb, "charAt", "(I)C", &[Value::Int(0)]),
-            Value::Int('c' as i32)
-        );
+        let len = cb_call(&mut vm, cb, "length", "()I", &[]);
+        assert_eq!(len, Value::Int(3));
+        let c0 = cb_call(&mut vm, cb, "charAt", "(I)C", &[Value::Int(0)]);
+        assert_eq!(c0, Value::Int('c' as i32));
         let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(3)]);
         assert!(matches!(
             oob,
@@ -2018,7 +2020,8 @@ mod tests {
         // equals/hashCode/compareTo agree across different backing layouts.
         let de_cb = cb_wrap(&mut vm, "de");
         let eq_sig = "(Ljava/lang/Object;)Z";
-        assert_eq!(cb_call(&mut vm, sub, "equals", eq_sig, &[Value::Obj(de_cb)]), Value::Int(1));
+        let eq = cb_call(&mut vm, sub, "equals", eq_sig, &[Value::Obj(de_cb)]);
+        assert_eq!(eq, Value::Int(1));
         let h1 = cb_call(&mut vm, sub, "hashCode", "()I", &[]);
         let h2 = cb_call(&mut vm, de_cb, "hashCode", "()I", &[]);
         assert_eq!(h1, h2);

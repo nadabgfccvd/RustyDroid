@@ -1844,7 +1844,7 @@ mod tests {
             &[Value::Obj(bb)],
         )
         .unwrap();
-        assert_eq!(geti(&vm, bb, "bb_pos", -1), 4, "ByteBuffer position advanced");
+        assert_eq!(geti(&vm, bb, "bb_pos", -1), 4);
         let digest = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", md, &[])
             .unwrap()
             .unwrap();
@@ -1900,7 +1900,8 @@ mod tests {
 
         // AES/CTR 128-bit counter must carry from byte 12 into byte 11.
         let ctr = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
-        assert_eq!(inc128(ctr), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        let next = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        assert_eq!(inc128(ctr), next);
         assert!(ct_eq(b"same", b"same"));
         assert!(!ct_eq(b"same", b"diff"));
         assert!(!ct_eq(b"same", b"sam"));

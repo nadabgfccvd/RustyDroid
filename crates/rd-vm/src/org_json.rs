@@ -870,9 +870,9 @@ fn array_instance(
         _ => Vec::new(),
     };
     let idx = int_arg(args, 0);
-    let get_opt = |a: &[serde_json::Value], i: i32| -> Option<&serde_json::Value> {
+    fn get_opt(a: &[serde_json::Value], i: i32) -> Option<&serde_json::Value> {
         usize::try_from(i).ok().and_then(|u| a.get(u))
-    };
+    }
     let check = |i: i32, len: usize| -> Result<usize, VmExit> {
         if i < 0 || i as usize >= len {
             Err(exc(format!("Index {i} out of range [0..{len})")))
@@ -1254,14 +1254,17 @@ mod tests {
         let put_i = "(Ljava/lang/String;I)Lorg/json/JSONObject;";
         call(&mut vm, obj, "put", put_i, &[k_count.clone(), Value::Int(0)]);
         let has_s = "(Ljava/lang/String;)Z";
-        assert_eq!(call(&mut vm, obj, "has", has_s, &[k_count.clone()]), Value::Int(1));
+        let has_count = call(&mut vm, obj, "has", has_s, &[k_count.clone()]);
+        assert_eq!(has_count, Value::Int(1));
         let get_i = "(Ljava/lang/String;)I";
-        assert_eq!(call(&mut vm, obj, "getInt", get_i, &[k_count]), Value::Int(0));
+        let got_count = call(&mut vm, obj, "getInt", get_i, &[k_count]);
+        assert_eq!(got_count, Value::Int(0));
 
         let k_flag = str_val(&mut vm, "flag");
         let put_z = "(Ljava/lang/String;Z)Lorg/json/JSONObject;";
         call(&mut vm, obj, "put", put_z, &[k_flag.clone(), Value::Int(0)]);
-        assert_eq!(call(&mut vm, obj, "getBoolean", has_s, &[k_flag]), Value::Int(0));
+        let got_flag = call(&mut vm, obj, "getBoolean", has_s, &[k_flag]);
+        assert_eq!(got_flag, Value::Int(0));
 
         let null_sentinel = null_value(&mut vm).unwrap();
         let got_null = host_static(&mut vm, JSON_OBJECT, "NULL").unwrap();
@@ -1269,12 +1272,15 @@ mod tests {
         let k_null = str_val(&mut vm, "n");
         let put_o = "(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;";
         call(&mut vm, obj, "put", put_o, &[k_null.clone(), null_sentinel]);
-        assert_eq!(call(&mut vm, obj, "has", has_s, &[k_null.clone()]), Value::Int(1));
-        assert_eq!(call(&mut vm, obj, "isNull", has_s, &[k_null.clone()]), Value::Int(1));
+        let has_null = call(&mut vm, obj, "has", has_s, &[k_null.clone()]);
+        assert_eq!(has_null, Value::Int(1));
+        let is_null = call(&mut vm, obj, "isNull", has_s, &[k_null.clone()]);
+        assert_eq!(is_null, Value::Int(1));
 
         // Java null removes the key.
         call(&mut vm, obj, "put", put_o, &[k_null.clone(), Value::Null]);
-        assert_eq!(call(&mut vm, obj, "has", has_s, &[k_null]), Value::Int(0));
+        let has_after = call(&mut vm, obj, "has", has_s, &[k_null]);
+        assert_eq!(has_after, Value::Int(0));
 
         let raw_json = call(&mut vm, obj, "toString", "()Ljava/lang/String;", &[]);
         let serialized = as_rust_str(&vm, raw_json);
@@ -1288,14 +1294,17 @@ mod tests {
         let arr = alloc_obj(&mut vm, JSON_ARRAY);
         call(&mut vm, arr, "<init>", "()V", &[]);
         call(&mut vm, arr, "put", "(I)Lorg/json/JSONArray;", &[Value::Int(0)]);
-        assert_eq!(call(&mut vm, arr, "isNull", "(I)Z", &[Value::Int(0)]), Value::Int(0));
-        assert_eq!(call(&mut vm, arr, "getInt", "(I)I", &[Value::Int(0)]), Value::Int(0));
+        let is_null = call(&mut vm, arr, "isNull", "(I)Z", &[Value::Int(0)]);
+        assert_eq!(is_null, Value::Int(0));
+        let got_zero = call(&mut vm, arr, "getInt", "(I)I", &[Value::Int(0)]);
+        assert_eq!(got_zero, Value::Int(0));
         let arr_str = call(&mut vm, arr, "toString", "()Ljava/lang/String;", &[]);
         assert_eq!(as_rust_str(&vm, arr_str), "[0]");
 
         // Negative index on optInt must return fallback, not index 0.
         let opt_args = [Value::Int(-1), Value::Int(9)];
-        assert_eq!(call(&mut vm, arr, "optInt", "(II)I", &opt_args), Value::Int(9));
+        let opt_neg = call(&mut vm, arr, "optInt", "(II)I", &opt_args);
+        assert_eq!(opt_neg, Value::Int(9));
 
         // Negative and huge sparse indices must fail cleanly with JSONException.
         let elem = str_val(&mut vm, "x");
