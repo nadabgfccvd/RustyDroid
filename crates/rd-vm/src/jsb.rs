@@ -136,18 +136,27 @@ fn value_text(vm: &mut Engine, p: &str, v: Option<&Value>) -> Result<Vec<u16>, V
 }
 
 fn params(sig: &str) -> Vec<String> {
-    let inner = sig.trim_start_matches('(').split(')').next().unwrap_or("");
+    let Some(rest) = sig.strip_prefix('(') else {
+        return Vec::new();
+    };
+    let inner = rest.split_once(')').map_or(rest, |(p, _)| p);
     let mut out = Vec::new();
     let b = inner.as_bytes();
     let mut i = 0;
     while i < b.len() {
         let start = i;
-        while b[i] == b'[' {
+        while i < b.len() && b[i] == b'[' {
             i += 1;
         }
+        if i >= b.len() {
+            break;
+        }
         if b[i] == b'L' {
-            while b[i] != b';' {
+            while i < b.len() && b[i] != b';' {
                 i += 1;
+            }
+            if i >= b.len() {
+                break;
             }
         }
         i += 1;

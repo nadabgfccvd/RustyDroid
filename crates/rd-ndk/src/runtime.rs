@@ -1030,6 +1030,12 @@ impl Runtime {
                         .ok_or_else(|| RdError::new("NATIVE_OOM", "posix_memalign overflow"))?;
                     let p = self.allocate(req)?;
                     let aligned = (p + align - 1) & !(align - 1);
+                    if aligned != p {
+                        if let Some(total) = self.sizes.remove(&p) {
+                            let pad = (aligned - p) as usize;
+                            self.sizes.insert(aligned, total.saturating_sub(pad));
+                        }
+                    }
                     self.write_word(a[0], aligned)?;
                     0
                 }
@@ -1074,6 +1080,9 @@ impl Runtime {
             },
             "strchr" | "strrchr" | "__strchr_chk" => {
                 let s = self.c_string(a[0])?;
+                if name == "__strchr_chk" && s.len() as u64 >= a[2] {
+                    return Err(RdError::new("NATIVE_ABORT", "fortify strchr overflow"));
+                }
                 let c = a[1] as u8;
                 if c == 0 {
                     a[0].checked_add(s.len() as u64)
@@ -1188,7 +1197,12 @@ impl Runtime {
                     "snprintf" | "vsnprintf" => (2, Some(a[1])),
                     "sprintf" | "vsprintf" | "asprintf" | "vasprintf" => (1, None),
                     "__sprintf_chk" | "__vsprintf_chk" => (3, Some(a[2])),
-                    _ => (4, Some(a[1].min(a[3]))),
+                    _ => {
+                        if a[1] > a[3] {
+                            return Err(RdError::new("NATIVE_ABORT", "fortify snprintf overflow"));
+                        }
+                        (4, Some(a[1]))
+                    }
                 };
                 let fmt = self.c_string(a[fmt_i])?;
                 let mut src = if name.contains("printf_chk") && name.starts_with("__v")
@@ -2623,6 +2637,35 @@ for raw in sys.stdin:
         let ret = rt.libc("fputs", &mk(vec![msg, 0xDEAD_BEEF, 0, 0, 0, 0]))?;
         assert_eq!(ret.bits, b"hello fputs".len() as u64);
         assert!(rt.logs.iter().any(|l| l.contains("hello fputs")));
+
+        // posix_memalign pointers with alignment > 16 must work with realloc and free.
+        let out_ptr = rt.allocate(8)?;
+        let _bump = rt.allocate(16)?; // force p % 64 != 0
+        let rc = rt.libc("posix_memalign", &mk(vec![out_ptr, 64, 32, 0, 0, 0]))?;
+        assert_eq!(rc.bits, 0);
+        let aligned = rt.read_word(out_ptr)?;
+        assert_eq!(aligned % 64, 0);
+        rt.write(aligned, b"ALGN")?;
+        let grown = rt.libc("realloc", &mk(vec![aligned, 128, 0, 0, 0, 0]))?.bits;
+        assert_ne!(grown, 0);
+        assert_eq!(rt.read(grown, 4)?, b"ALGN");
+        assert_eq!(rt.libc("free", &mk(vec![grown, 0, 0, 0, 0, 0]))?.bits, 0);
+
+        // __snprintf_chk and __strchr_chk must abort on fortify bounds violations.
+        let fmt = rt.alloc_bytes(b"hi\0")?;
+        assert!(matches!(
+            rt.libc("__snprintf_chk", &mk(vec![buf, 32, 0, 8, fmt, 0])),
+            Err(ref e) if e.code == "NATIVE_ABORT"
+        ));
+        let sn = rt.libc("__snprintf_chk", &mk(vec![buf, 8, 0, 8, fmt, 0]))?;
+        assert_eq!(sn.bits, 2);
+        let s = rt.alloc_bytes(b"abc\0")?;
+        let hit = rt.libc("__strchr_chk", &mk(vec![s, b'b' as u64, 4, 0, 0, 0]))?;
+        assert_eq!(hit.bits, s + 1);
+        assert!(matches!(
+            rt.libc("__strchr_chk", &mk(vec![s, b'b' as u64, 3, 0, 0, 0])),
+            Err(ref e) if e.code == "NATIVE_ABORT"
+        ));
         Ok(())
     }
 }

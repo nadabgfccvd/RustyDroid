@@ -79,7 +79,9 @@ fn insert(vm: &mut Engine, r: ObjRef, v: Value) -> Result<(), VmExit> {
             hi = mid;
         }
     }
-    elems(vm, r).insert(lo, v);
+    let e = elems(vm, r);
+    let pos = lo.min(e.len());
+    e.insert(pos, v);
     Ok(())
 }
 
@@ -187,11 +189,18 @@ pub(crate) fn instance_intrinsic(
                 }
             }
             if name == "remove" {
+                let mut removed = false;
                 if let Some(i) = found {
-                    elems(vm, recv).remove(i);
+                    let e = elems(vm, recv);
+                    if i < e.len() {
+                        e.remove(i);
+                        removed = true;
+                    }
                 }
+                Value::Int(i32::from(removed))
+            } else {
+                Value::Int(i32::from(found.is_some()))
             }
-            Value::Int(found.is_some() as i32)
         }
         ("iterator", "()Ljava/util/Iterator;") => {
             let snapshot = elems(vm, recv).clone();

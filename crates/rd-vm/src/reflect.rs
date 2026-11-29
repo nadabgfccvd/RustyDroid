@@ -151,18 +151,27 @@ fn is_static(vm: &mut Engine, class: &str, name: &str, sig: &str) -> Option<bool
 }
 
 fn param_types(sig: &str) -> Vec<String> {
-    let inner = &sig[1..sig.find(')').unwrap_or(1)];
+    let Some(rest) = sig.strip_prefix('(') else {
+        return Vec::new();
+    };
+    let inner = rest.split_once(')').map_or(rest, |(p, _)| p);
     let b = inner.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let start = i;
-        while b[i] == b'[' {
+        while i < b.len() && b[i] == b'[' {
             i += 1;
         }
+        if i >= b.len() {
+            break;
+        }
         if b[i] == b'L' {
-            while b[i] != b';' {
+            while i < b.len() && b[i] != b';' {
                 i += 1;
+            }
+            if i >= b.len() {
+                break;
             }
         }
         i += 1;
@@ -181,16 +190,42 @@ fn unbox(vm: &Engine, desc: &str, v: &Value) -> Result<Value, VmExit> {
             format!("null for primitive parameter {desc}"),
         ));
     };
-    let raw = vm.heap.get_field(*b, "value").unwrap_or(Value::Int(0));
-    Ok(match (desc, raw) {
-        ("J", Value::Int(i)) => Value::Long(i as i64),
-        ("F", Value::Int(i)) => Value::Float(i as f32),
-        ("D", Value::Int(i)) => Value::Double(i as f64),
-        ("D", Value::Float(f)) => Value::Double(f as f64),
-        ("D", Value::Long(l)) => Value::Double(l as f64),
-        ("F", Value::Long(l)) => Value::Float(l as f32),
-        (_, r) => r,
-    })
+    let cls = vm.heap.class_of(*b)?;
+    let Ok(raw) = vm.heap.get_field(*b, "value") else {
+        return Err(exc(
+            "Ljava/lang/IllegalArgumentException;",
+            format!("argument {cls} is not a primitive wrapper for {desc}"),
+        ));
+    };
+    match (cls, desc, raw) {
+        ("Ljava/lang/Boolean;", "Z", Value::Int(i)) => Ok(Value::Int(i32::from(i != 0))),
+        ("Ljava/lang/Byte;", "B" | "S" | "I", Value::Int(i)) => Ok(Value::Int(i as i8 as i32)),
+        ("Ljava/lang/Byte;", "J", Value::Int(i)) => Ok(Value::Long(i64::from(i as i8))),
+        ("Ljava/lang/Byte;", "F", Value::Int(i)) => Ok(Value::Float(f32::from(i as i8))),
+        ("Ljava/lang/Byte;", "D", Value::Int(i)) => Ok(Value::Double(f64::from(i as i8))),
+        ("Ljava/lang/Short;", "S" | "I", Value::Int(i)) => Ok(Value::Int(i as i16 as i32)),
+        ("Ljava/lang/Short;", "J", Value::Int(i)) => Ok(Value::Long(i64::from(i as i16))),
+        ("Ljava/lang/Short;", "F", Value::Int(i)) => Ok(Value::Float(f32::from(i as i16))),
+        ("Ljava/lang/Short;", "D", Value::Int(i)) => Ok(Value::Double(f64::from(i as i16))),
+        ("Ljava/lang/Character;", "C" | "I", Value::Int(i)) => Ok(Value::Int(i as u16 as i32)),
+        ("Ljava/lang/Character;", "J", Value::Int(i)) => Ok(Value::Long(i64::from(i as u16))),
+        ("Ljava/lang/Character;", "F", Value::Int(i)) => Ok(Value::Float(f32::from(i as u16))),
+        ("Ljava/lang/Character;", "D", Value::Int(i)) => Ok(Value::Double(f64::from(i as u16))),
+        ("Ljava/lang/Integer;", "I", Value::Int(i)) => Ok(Value::Int(i)),
+        ("Ljava/lang/Integer;", "J", Value::Int(i)) => Ok(Value::Long(i64::from(i))),
+        ("Ljava/lang/Integer;", "F", Value::Int(i)) => Ok(Value::Float(i as f32)),
+        ("Ljava/lang/Integer;", "D", Value::Int(i)) => Ok(Value::Double(f64::from(i))),
+        ("Ljava/lang/Long;", "J", Value::Long(l)) => Ok(Value::Long(l)),
+        ("Ljava/lang/Long;", "F", Value::Long(l)) => Ok(Value::Float(l as f32)),
+        ("Ljava/lang/Long;", "D", Value::Long(l)) => Ok(Value::Double(l as f64)),
+        ("Ljava/lang/Float;", "F", Value::Float(f)) => Ok(Value::Float(f)),
+        ("Ljava/lang/Float;", "D", Value::Float(f)) => Ok(Value::Double(f64::from(f))),
+        ("Ljava/lang/Double;", "D", Value::Double(d)) => Ok(Value::Double(d)),
+        _ => Err(exc(
+            "Ljava/lang/IllegalArgumentException;",
+            format!("argument type mismatch: cannot unbox {cls} to {desc}"),
+        )),
+    }
 }
 
 fn wrapper_of(desc: &str) -> Option<&'static str> {
@@ -624,7 +659,19 @@ pub(crate) fn instance_intrinsic(
                 _ => None,
             };
             let res = match target {
-                Some(r) => vm.invoke_instance(r, &mname, &msig, &call_args),
+                Some(r) => {
+                    let recv_class = vm.heap.class_of(r)?.to_string();
+                    if recv_class != decl
+                        && !vm.cp.is_subtype(&recv_class, &decl)
+                        && !proxy_implements(vm, r, &decl)
+                    {
+                        return Err(exc(
+                            "Ljava/lang/IllegalArgumentException;",
+                            format!("object {recv_class} is not an instance of {decl}"),
+                        ));
+                    }
+                    vm.invoke_instance(r, &mname, &msig, &call_args)
+                }
                 None => {
                     if is_static(vm, &decl, &mname, &msig) == Some(false) {
                         return Err(exc(

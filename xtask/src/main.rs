@@ -248,6 +248,21 @@ fn run_local_checks(root: &Path) -> Result<()> {
             "warnings",
         ],
     )?;
+    run_step(
+        root,
+        "cargo clippy (--all-features)",
+        "cargo",
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--all-features",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
     verify_doc_sync(root)?;
     run_step(
         root,

@@ -268,6 +268,7 @@ pub fn static_intrinsic(
                     ("rd_mode".into(), Value::Int(0)),
                     ("rd_alias".into(), Value::Null),
                     ("rd_iv".into(), Value::Null),
+                    ("rd_iv_used".into(), Value::Int(0)),
                     ("rd_buf".into(), Value::Null),
                     ("rd_aad".into(), Value::Null),
                 ],
@@ -289,7 +290,7 @@ pub fn instance_intrinsic(
         KEYSTORE => keystore_method(vm, name, args),
         KEY_GENERATOR => key_generator_method(vm, recv, name, sig, args),
         CIPHER => cipher_method(vm, recv, name, sig, args),
-        GCM_SPEC => gcm_spec_method(vm, recv, name, args),
+        GCM_SPEC => gcm_spec_method(vm, recv, name, sig, args),
         ANDROID_KEY => Ok(match name {
             "getAlgorithm" => Some(Value::Obj(crate::intrinsics::alloc_string(
                 vm,
@@ -523,6 +524,7 @@ fn cipher_init(vm: &mut Engine, recv: ObjRef, args: &[Value]) -> Result<(), VmEx
     let _ = vm.heap.put_field(recv, "rd_mode", Value::Int(mode));
     let _ = vm.heap.put_field(recv, "rd_alias", Value::Obj(alias_v));
     let _ = vm.heap.put_field(recv, "rd_iv", iv_v);
+    let _ = vm.heap.put_field(recv, "rd_iv_used", Value::Int(0));
     let _ = vm.heap.put_field(recv, "rd_buf", Value::Null);
     let _ = vm.heap.put_field(recv, "rd_aad", Value::Null);
     Ok(())
@@ -538,6 +540,12 @@ fn cipher_finish(vm: &mut Engine, recv: ObjRef, msg: &[u8]) -> Result<Value, VmE
             ))
         }
     };
+    if mode == ENCRYPT_MODE && matches!(field(vm, recv, "rd_iv_used"), Value::Int(1)) {
+        return Err(throw(
+            "Ljava/lang/IllegalStateException;",
+            "Cannot reuse IV for GCM encryption",
+        ));
+    }
     let alias = match field(vm, recv, "rd_alias") {
         Value::Obj(s) => vm
             .heap
@@ -567,6 +575,9 @@ fn cipher_finish(vm: &mut Engine, recv: ObjRef, msg: &[u8]) -> Result<Value, VmE
         gcm_open(&key, &iv, &aad, msg)
             .ok_or_else(|| throw("Ljavax/crypto/AEADBadTagException;", "Tag mismatch"))?
     };
+    if mode == ENCRYPT_MODE {
+        let _ = vm.heap.put_field(recv, "rd_iv_used", Value::Int(1));
+    }
     // doFinal zera o buffer e o AAD, como no JDK.
     let empty = byte_array(vm, &[])?;
     let _ = vm.heap.put_field(recv, "rd_buf", empty);
@@ -578,6 +589,7 @@ fn gcm_spec_method(
     vm: &mut Engine,
     recv: ObjRef,
     name: &str,
+    sig: &str,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     Ok(Some(match name {
@@ -586,7 +598,42 @@ fn gcm_spec_method(
                 Some(Value::Int(t)) => *t,
                 _ => 0,
             };
-            let iv = bytes_of(vm, args.get(1)).unwrap_or_default();
+            if tlen < 0 {
+                return Err(throw(
+                    "Ljava/lang/IllegalArgumentException;",
+                    format!("Invalid tag length {tlen}"),
+                ));
+            }
+            let Some(src) = bytes_of(vm, args.get(1)) else {
+                return Err(throw(
+                    "Ljava/lang/IllegalArgumentException;",
+                    "GCMParameterSpec src is null",
+                ));
+            };
+            let iv = if sig == "(I[BII)V" {
+                let off = match args.get(2) {
+                    Some(Value::Int(v)) => *v,
+                    _ => -1,
+                };
+                let len = match args.get(3) {
+                    Some(Value::Int(v)) => *v,
+                    _ => -1,
+                };
+                let end = usize::try_from(off)
+                    .ok()
+                    .and_then(|o| usize::try_from(len).ok().and_then(|l| o.checked_add(l)));
+                match end {
+                    Some(e) if e <= src.len() => src[off as usize..e].to_vec(),
+                    _ => {
+                        return Err(throw(
+                            "Ljava/lang/IllegalArgumentException;",
+                            format!("Invalid GCMParameterSpec slice offset={off}, len={len}"),
+                        ));
+                    }
+                }
+            } else {
+                src
+            };
             let iv_v = byte_array(vm, &iv)?;
             let _ = vm.heap.put_field(recv, "rd_tlen", Value::Int(tlen));
             let _ = vm.heap.put_field(recv, "rd_iv", iv_v);
@@ -845,5 +892,98 @@ mod tests {
         vm3.fw.package_name = "com.example.ks".into();
         ensure_key_loaded(&mut vm3, "master");
         assert!(!vm3.fw.keystore.keys.contains_key("master"));
+    }
+
+    #[test]
+    fn gcm_rejects_iv_reuse_and_four_arg_gcm_spec_slices_buffer() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        vm.fw.keystore.keys.insert("k".into(), vec![5u8; 32]);
+        let key = match new_key(&mut vm, "k").unwrap() {
+            Value::Obj(r) => r,
+            other => panic!("expected key, got {other:?}"),
+        };
+
+        let t1 = js(&mut vm, TRANSFORMATION);
+        let c = obj(static_intrinsic(&mut vm, CIPHER, "getInstance", &[t1]).unwrap());
+        instance_intrinsic(
+            &mut vm,
+            CIPHER,
+            "init",
+            "(ILjava/security/Key;)V",
+            c,
+            &[Value::Int(ENCRYPT_MODE), Value::Obj(key)],
+        )
+        .unwrap();
+        let plain = byte_array(&mut vm, b"hello").unwrap();
+        let sealed = instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", c, &[plain])
+            .unwrap()
+            .unwrap();
+        // getIV() remains inspectable after doFinal, but a second doFinal without re-init must fail.
+        let iv = instance_intrinsic(&mut vm, CIPHER, "getIV", "()[B", c, &[])
+            .unwrap()
+            .unwrap();
+        let iv_bytes = bytes_of(&vm, Some(&iv)).unwrap();
+        assert_eq!(iv_bytes.len(), GCM_IV_LEN);
+        let plain2 = byte_array(&mut vm, b"world").unwrap();
+        assert!(matches!(
+            instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", c, &[plain2]),
+            Err(VmExit::Exception(ref t)) if t.class == "Ljava/lang/IllegalStateException;"
+        ));
+
+        // 4-arg GCMParameterSpec(tLen, src, offset, len) slices out the embedded IV.
+        let mut combined = vec![0xAAu8; 4];
+        combined.extend_from_slice(&iv_bytes);
+        combined.extend_from_slice(&[0xBBu8; 4]);
+        let combined_arr = byte_array(&mut vm, &combined).unwrap();
+        let gcm = obj(Some(alloc(&mut vm, GCM_SPEC, vec![]).unwrap()));
+        instance_intrinsic(
+            &mut vm,
+            GCM_SPEC,
+            "<init>",
+            "(I[BII)V",
+            gcm,
+            &[
+                Value::Int(GCM_TAG_BITS),
+                combined_arr,
+                Value::Int(4),
+                Value::Int(GCM_IV_LEN as i32),
+            ],
+        )
+        .unwrap();
+        let t2 = js(&mut vm, TRANSFORMATION);
+        let d = obj(static_intrinsic(&mut vm, CIPHER, "getInstance", &[t2]).unwrap());
+        instance_intrinsic(
+            &mut vm,
+            CIPHER,
+            "init",
+            "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V",
+            d,
+            &[Value::Int(DECRYPT_MODE), Value::Obj(key), Value::Obj(gcm)],
+        )
+        .unwrap();
+        let back = instance_intrinsic(&mut vm, CIPHER, "doFinal", "([B)[B", d, &[sealed])
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes_of(&vm, Some(&back)).unwrap(), b"hello");
+
+        // Out-of-bounds offset/len throws IllegalArgumentException.
+        let bad_spec = obj(Some(alloc(&mut vm, GCM_SPEC, vec![]).unwrap()));
+        let combined_arr2 = byte_array(&mut vm, &combined).unwrap();
+        assert!(matches!(
+            instance_intrinsic(
+                &mut vm,
+                GCM_SPEC,
+                "<init>",
+                "(I[BII)V",
+                bad_spec,
+                &[
+                    Value::Int(GCM_TAG_BITS),
+                    combined_arr2,
+                    Value::Int(12),
+                    Value::Int(12),
+                ],
+            ),
+            Err(VmExit::Exception(ref t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+        ));
     }
 }

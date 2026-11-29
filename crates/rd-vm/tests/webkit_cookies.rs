@@ -178,3 +178,67 @@ fn set_accept_cookie_false_ignores_writes() {
         .expect("acceptCookie");
     assert_eq!(accept, Value::Int(0));
 }
+
+#[test]
+fn domain_attribute_requires_dot_boundary_and_rejects_sibling_suffixes() {
+    let b = DexBuilder::new();
+    let mut e = engine_of(&b);
+    let m = manager(&mut e);
+    set_cookie(
+        &mut e,
+        m,
+        "https://notexample.com/",
+        "EVIL=1; Domain=example.com; Path=/",
+    );
+    assert_eq!(
+        get_cookie(&mut e, m, "https://example.com/").unwrap(),
+        None,
+        "notexample.com must not inject cookies for example.com"
+    );
+    assert_eq!(
+        get_cookie(&mut e, m, "https://notexample.com/").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn secure_cookie_is_not_leaked_over_plain_http() {
+    let b = DexBuilder::new();
+    let mut e = engine_of(&b);
+    let m = manager(&mut e);
+    set_cookie(&mut e, m, "https://example.com/", "SEC=secret; Secure");
+    assert_eq!(
+        get_cookie(&mut e, m, "https://example.com/").unwrap(),
+        Some("SEC=secret".to_string())
+    );
+    assert_eq!(
+        get_cookie(&mut e, m, "http://example.com/").unwrap(),
+        None,
+        "Secure cookies must not be returned for plain http URLs"
+    );
+}
+
+#[test]
+fn max_age_expires_with_clock_and_saturates_on_huge_values() {
+    let b = DexBuilder::new();
+    let mut e = engine_of(&b);
+    let m = manager(&mut e);
+    e.fw.clock_ms = 10_000;
+    set_cookie(&mut e, m, "https://example.com/", "SHORT=1; Max-Age=2");
+    set_cookie(
+        &mut e,
+        m,
+        "https://example.com/",
+        "LONG=2; Max-Age=9223372036854775807",
+    );
+    assert_eq!(
+        get_cookie(&mut e, m, "https://example.com/").unwrap(),
+        Some("SHORT=1; LONG=2".to_string())
+    );
+    e.fw.clock_ms = 12_000;
+    assert_eq!(
+        get_cookie(&mut e, m, "https://example.com/").unwrap(),
+        Some("LONG=2".to_string()),
+        "SHORT must expire once clock_ms reaches now_ms + Max-Age*1000"
+    );
+}

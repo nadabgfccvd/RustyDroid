@@ -249,3 +249,106 @@ fn reverse_order_sorts_descending_and_is_a_singleton() {
         vec![Value::Int(3), Value::Int(2), Value::Int(1)]
     );
 }
+
+#[test]
+fn reentrant_comparator_clearing_pq_and_treemap_does_not_panic() {
+    use rd_dex::Dex;
+    use rd_testsupport::vm::*;
+
+    let mut b = DexBuilder::new();
+    let void_proto = b.proto_idx("V", vec![]);
+
+    // Comparator that clears a PriorityQueue and returns -1 (pushing insertion index past len).
+    let pq_cmp_cls = "LPqClearCmp;";
+    let f_pq = b.field_idx(pq_cmp_cls, "Ljava/util/PriorityQueue;", "target");
+    let m_pq_clear = b.method_idx("Ljava/util/PriorityQueue;", void_proto, "clear");
+    let mut pq_units = op22c(0x54, 0, 1, f_pq);
+    pq_units.extend(op35c(0x6e, 1, m_pq_clear, [0, 0, 0, 0, 0]));
+    pq_units.extend(op11n(0x12, 0, -1));
+    pq_units.extend(op11x(0x0f, 0));
+    let pq_code = b.code(4, 3, 1, pq_units);
+    let pq_def = b.class(pq_cmp_cls, "Ljava/lang/Object;");
+    b.instance_field(pq_def, "target", "Ljava/util/PriorityQueue;");
+    b.r#virtual(
+        pq_def,
+        "compare",
+        "I",
+        vec!["Ljava/lang/Object;", "Ljava/lang/Object;"],
+        ACC_PUBLIC,
+        Some(pq_code),
+    );
+
+    // Comparator that clears a TreeMap and returns 0 (reporting found at index 0 on empty map).
+    let tm_cmp_cls = "LTmClearCmp;";
+    let f_tm = b.field_idx(tm_cmp_cls, "Ljava/util/TreeMap;", "target");
+    let m_tm_clear = b.method_idx("Ljava/util/TreeMap;", void_proto, "clear");
+    let mut tm_units = op22c(0x54, 0, 1, f_tm);
+    tm_units.extend(op35c(0x6e, 1, m_tm_clear, [0, 0, 0, 0, 0]));
+    tm_units.extend(op11n(0x12, 0, 0));
+    tm_units.extend(op11x(0x0f, 0));
+    let tm_code = b.code(4, 3, 1, tm_units);
+    let tm_def = b.class(tm_cmp_cls, "Ljava/lang/Object;");
+    b.instance_field(tm_def, "target", "Ljava/util/TreeMap;");
+    b.r#virtual(
+        tm_def,
+        "compare",
+        "I",
+        vec!["Ljava/lang/Object;", "Ljava/lang/Object;"],
+        ACC_PUBLIC,
+        Some(tm_code),
+    );
+
+    let dex = Dex::parse(b.finish()).expect("DEX");
+    let mut vm = Engine::new(vec![dex], VmConfig::default());
+
+    let pq = vm
+        .heap
+        .alloc_instance("Ljava/util/PriorityQueue;".to_string(), vec![])
+        .unwrap();
+    let pq_cmp = vm
+        .heap
+        .alloc_instance(pq_cmp_cls.to_string(), vec![("target".into(), Value::Obj(pq))])
+        .unwrap();
+    vm.invoke_instance(pq, "<init>", "(Ljava/util/Comparator;)V", &[Value::Obj(pq_cmp)])
+        .unwrap();
+    let a = Value::Obj(vm.heap.alloc_string("a".to_string()).unwrap());
+    let b_val = Value::Obj(vm.heap.alloc_string("b".to_string()).unwrap());
+    vm.invoke_instance(pq, "add", "(Ljava/lang/Object;)Z", std::slice::from_ref(&a))
+        .unwrap();
+    vm.invoke_instance(pq, "add", "(Ljava/lang/Object;)Z", std::slice::from_ref(&b_val))
+        .expect("re-entrant PriorityQueue.add must not panic");
+
+    let tm = vm
+        .heap
+        .alloc_instance("Ljava/util/TreeMap;".to_string(), vec![])
+        .unwrap();
+    let tm_cmp = vm
+        .heap
+        .alloc_instance(tm_cmp_cls.to_string(), vec![("target".into(), Value::Obj(tm))])
+        .unwrap();
+    vm.invoke_instance(tm, "<init>", "(Ljava/util/Comparator;)V", &[Value::Obj(tm_cmp)])
+        .unwrap();
+    let sig_put = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+    let sig_get = "(Ljava/lang/Object;)Ljava/lang/Object;";
+    vm.invoke_instance(tm, "put", sig_put, &[a.clone(), b_val.clone()])
+        .unwrap();
+    assert_eq!(
+        vm.invoke_instance(tm, "get", sig_get, std::slice::from_ref(&a))
+            .expect("re-entrant TreeMap.get must not panic"),
+        Value::Null
+    );
+    vm.invoke_instance(tm, "put", sig_put, &[a.clone(), b_val.clone()])
+        .unwrap();
+    assert_eq!(
+        vm.invoke_instance(tm, "remove", sig_get, std::slice::from_ref(&a))
+            .expect("re-entrant TreeMap.remove must not panic"),
+        Value::Null
+    );
+    vm.invoke_instance(tm, "put", sig_put, &[a.clone(), b_val])
+        .unwrap();
+    assert_eq!(
+        vm.invoke_instance(tm, "floorKey", sig_get, &[a])
+            .expect("re-entrant TreeMap.floorKey must not panic"),
+        Value::Null
+    );
+}

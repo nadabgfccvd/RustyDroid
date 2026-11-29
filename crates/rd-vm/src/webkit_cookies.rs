@@ -8,19 +8,21 @@
 //!
 //! Modelo (subconjunto RFC 6265, o que APKs realmente usam):
 //!
-//! * `setCookie(url, "nome=valor; Domain=…; Path=…; Secure; HttpOnly; Max-Age=…; Expires=…")`
+//! * `setCookie(url, "nome=valor; Domain=…; Path=…; Secure; HttpOnly; Max-Age=…")`
 //!   — atributos desconhecidos são ignorados como no AOSP, mas um `Set-Cookie`
 //!   sem par `nome=valor` é **erro tipado** (o WebView real também o descarta de
 //!   forma observável: nada é gravado; aqui isso é explícito no log de trace);
 //! * `getCookie(url)` devolve `"a=1; b=2"` com os cookies que casam por host
-//!   (host-only ou sufixo de domínio) e por caminho, mais específico primeiro;
+//!   (host-only ou sufixo de domínio), esquema (`Secure` apenas sobre `https`/`wss`),
+//!   validade (`Max-Age` contra o relógio virtual) e caminho, mais específico primeiro;
 //! * `removeAllCookies`/`removeSessionCookies` com `ValueCallback<Boolean>`;
 //! * `setAcceptCookie`/`acceptCookie`, `flush()`, `setAcceptThirdPartyCookies`/
 //!   `acceptThirdPartyCookies`.
 //!
-//! Não modelado, e dito aqui em vez de inventado: rejeição por *public suffix*,
-//! SameSite, cookies particionados (CHIPS), e a política real de third-party
-//! cookies (o valor é guardado e devolvido, mas não altera a seleção).
+//! Não modelado, e dito aqui em vez de inventado: `Expires=` (datas HTTP),
+//! rejeição por *public suffix*, SameSite, cookies particionados (CHIPS), e a
+//! política real de third-party cookies (o valor é guardado e devolvido, mas
+//! não altera a seleção).
 
 use crate::engine::Engine;
 use crate::err::{vm_error, VmExit};
@@ -30,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 pub const COOKIE_MANAGER: &str = "Landroid/webkit/CookieManager;";
 const VALUE_CALLBACK: &str = "()V";
+const MAX_COOKIES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Cookie {
@@ -160,7 +163,7 @@ fn parse_set_cookie(url: &str, header: &str, creation: u64, now_ms: u64) -> Opti
         match key.as_str() {
             "domain" => {
                 let domain = raw.trim_start_matches('.').to_ascii_lowercase();
-                if domain.is_empty() || !host.ends_with(&domain) {
+                if domain.is_empty() || !domain_matches(&host, &domain, true) {
                     // RFC 6265 5.3: domínio que não cobre o host → cookie recusado.
                     return None;
                 }
@@ -180,7 +183,7 @@ fn parse_set_cookie(url: &str, header: &str, creation: u64, now_ms: u64) -> Opti
                         // Max-Age <= 0 apaga o cookie: marca como expirado.
                         Some(0)
                     } else {
-                        Some(now_ms + seconds as u64 * 1000)
+                        Some(now_ms.saturating_add((seconds as u64).saturating_mul(1000)))
                     };
                 }
             }
@@ -322,14 +325,18 @@ pub fn instance_intrinsic(
                             cookie.name, cookie.value, cookie.domain
                         );
                     }
-                    let expired = cookie.expires_ms == Some(0);
+                    let expired = cookie.expires_ms.is_some_and(|exp| exp <= now_ms);
                     let jar = jar(vm);
                     jar.cookies.retain(|c| {
-                        !(c.name == cookie.name
-                            && c.domain == cookie.domain
-                            && c.path == cookie.path)
+                        c.expires_ms.is_none_or(|exp| exp > now_ms)
+                            && !(c.name == cookie.name
+                                && c.domain == cookie.domain
+                                && c.path == cookie.path)
                     });
                     if !expired {
+                        if jar.cookies.len() >= MAX_COOKIES {
+                            jar.cookies.remove(0);
+                        }
                         jar.cookies.push(cookie);
                     }
                 }
@@ -348,13 +355,18 @@ pub fn instance_intrinsic(
             let Some(url) = arg_text(vm, args, 0) else {
                 return Ok(Some(Value::Null));
             };
-            let Some((_scheme, host, path)) = split_url(&url) else {
+            let Some((scheme, host, path)) = split_url(&url) else {
                 return Ok(Some(Value::Null));
             };
+            let is_secure = scheme == "https" || scheme == "wss";
+            let now_ms = vm.fw.clock_ms;
             let jar = jar(vm);
+            jar.cookies
+                .retain(|c| c.expires_ms.is_none_or(|exp| exp > now_ms));
             let mut matching: Vec<&Cookie> = jar
                 .cookies
                 .iter()
+                .filter(|c| !c.secure || is_secure)
                 .filter(|c| domain_matches(&host, &c.domain, c.domain_cookie))
                 .filter(|c| path_matches(&path, &c.path))
                 .collect();
