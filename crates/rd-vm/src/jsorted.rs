@@ -109,15 +109,22 @@ fn nav(
 ) -> Result<Option<usize>, VmExit> {
     let (found, i) = search(vm, r, map, k)?;
     let n = keys(vm, r, map).len();
-    Ok(match kind {
-        "floor" => if found { Some(i) } else { i.checked_sub(1) },
-        "lower" => i.checked_sub(1),
-        "ceiling" => if i < n { Some(i) } else { None },
-        _ /* higher */ => {
-            let j = if found { i + 1 } else { i };
-            if j < n { Some(j) } else { None }
+    let idx = match kind {
+        "floor" => {
+            if found {
+                Some(i)
+            } else {
+                i.checked_sub(1)
+            }
         }
-    })
+        "lower" => i.checked_sub(1),
+        "ceiling" => (i < n).then_some(i),
+        _ => {
+            let j = if found { i + 1 } else { i };
+            (j < n).then_some(j)
+        }
+    };
+    Ok(idx.filter(|&j| j < n))
 }
 
 pub(crate) fn instance_intrinsic(
@@ -253,12 +260,16 @@ pub(crate) fn instance_intrinsic(
         }
         "remove" if !is_map => {
             let (found, i) = search(vm, recv, false, &a0)?;
+            let mut removed = false;
             if found {
                 if let Some(HostObj::List { elems }) = vm.fw.objects.get_mut(&recv) {
-                    elems.remove(i);
+                    if i < elems.len() {
+                        elems.remove(i);
+                        removed = true;
+                    }
                 }
             }
-            Value::Int(found as i32)
+            Value::Int(i32::from(removed))
         }
         "first" | "last" if !is_map => {
             if n == 0 {
@@ -280,7 +291,7 @@ pub(crate) fn instance_intrinsic(
         }
         "floor" | "ceiling" | "lower" | "higher" if !is_map => {
             match nav(vm, recv, false, &a0, name)? {
-                Some(i) => ks[i].clone(),
+                Some(i) => keys(vm, recv, false).get(i).cloned().unwrap_or(Value::Null),
                 None => Value::Null,
             }
         }
@@ -288,17 +299,21 @@ pub(crate) fn instance_intrinsic(
         "put" => put(vm, recv, a0, args.get(1).cloned().unwrap_or(Value::Null))?,
         "get" | "getOrDefault" => {
             let (found, i) = search(vm, recv, true, &a0)?;
+            let default = args.get(1).cloned().unwrap_or(Value::Null);
             if found {
-                entries(vm, recv)[i].1.clone()
+                entries(vm, recv)
+                    .get(i)
+                    .map(|e| e.1.clone())
+                    .unwrap_or(default)
             } else {
-                args.get(1).cloned().unwrap_or(Value::Null)
+                default
             }
         }
         "remove" => {
             let (found, i) = search(vm, recv, true, &a0)?;
             if found {
                 match vm.fw.objects.get_mut(&recv) {
-                    Some(HostObj::Map { entries }) => entries.remove(i).1,
+                    Some(HostObj::Map { entries }) if i < entries.len() => entries.remove(i).1,
                     _ => Value::Null,
                 }
             } else {
@@ -370,14 +385,11 @@ pub(crate) fn instance_intrinsic(
         | "ceilingKey" | "lowerKey" | "higherKey" => {
             let kind = name.trim_end_matches("Entry").trim_end_matches("Key");
             match nav(vm, recv, true, &a0, kind)? {
-                Some(i) => {
-                    let (k, v) = entries(vm, recv)[i].clone();
-                    if name.ends_with("Key") {
-                        k
-                    } else {
-                        entry(vm, k, v)?
-                    }
-                }
+                Some(i) => match entries(vm, recv).get(i).cloned() {
+                    Some((k, _)) if name.ends_with("Key") => k,
+                    Some((k, v)) => entry(vm, k, v)?,
+                    None => Value::Null,
+                },
                 None => Value::Null,
             }
         }
@@ -420,6 +432,9 @@ pub(crate) fn instance_intrinsic(
                 }
                 _ => (0, n),
             };
+            let len = if is_map { all.len() } else { elems.len() };
+            let lo = lo.min(len);
+            let hi = hi.clamp(lo, len);
             let cmp = cmp_of(vm, recv);
             if name.starts_with("descending") {
                 if is_map {
@@ -473,7 +488,8 @@ fn add(vm: &mut Engine, r: ObjRef, e: Value) -> Result<bool, VmExit> {
         return Ok(false);
     }
     if let Some(HostObj::List { elems }) = vm.fw.objects.get_mut(&r) {
-        elems.insert(i, e);
+        let pos = i.min(elems.len());
+        elems.insert(pos, e);
     }
     Ok(true)
 }
@@ -482,10 +498,11 @@ fn put(vm: &mut Engine, r: ObjRef, k: Value, v: Value) -> Result<Value, VmExit> 
     let (found, i) = search(vm, r, true, &k)?;
     match vm.fw.objects.get_mut(&r) {
         Some(HostObj::Map { entries }) => {
-            if found {
+            if found && i < entries.len() {
                 Ok(std::mem::replace(&mut entries[i].1, v))
             } else {
-                entries.insert(i, (k, v));
+                let pos = i.min(entries.len());
+                entries.insert(pos, (k, v));
                 Ok(Value::Null)
             }
         }

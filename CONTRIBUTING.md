@@ -40,13 +40,11 @@ code → CI). That's a feature, not a bug — and it applies to contributions to
 1. Fork + branch (`feat/my-feature`, `fix/my-fix`, `docs/my-docs`)
 2. Follow **Conventional Commits** (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`…)
 3. Run the local checks enforced in `.github/workflows/ci.yml`:
-   - `cargo fmt --all -- --check`
-   - `cargo clippy --workspace --all-targets -- -D warnings`
-   - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+   - `cargo xtask check` (runs `cargo fmt --check`, default and `--all-features` `clippy -D warnings`, generated-doc drift checks, markdown link checks, ADR index sync, and GitHub Action pin checks)
    - `cargo test --workspace` (and feature gates such as `--no-default-features` / `--all-features` on `rd-engine-registry`, `--features native`, `--features jit`, `--features wasm-engine` when touching those subsystems)
    - `cargo deny --locked check advisories bans licenses sources`
-   - Regenerate/verify generated docs when changing compatibility or engine registry data:
-     `cargo xtask compat-report`, `cargo xtask engine-report`, `cargo xtask engine-spec`
+   - Regenerate all generated scoreboards and spec tables when changing compatibility, engine, API coverage, Jetpack, or GMS data:
+     `cargo xtask sync-docs` (or individual subcommands via `cargo xtask --help`)
    - For parser/VM boundary changes, see [`docs/FUZZING.md`](./docs/FUZZING.md)
 4. Every new module: unit tests + integration tests with real fixtures
 5. No `unsafe` outside `rd-ndk`/`rd-jni` (`unsafe_code = "forbid"` is enforced at workspace level; any `unsafe` in `rd-jni`/`rd-ndk` requires an ADR note)
@@ -99,11 +97,10 @@ e **revisão humana é obrigatória** antes do merge.
 - **API faltando?** Abra uma issue **`compat-gap`** (template pronto) — ela
   alimenta a matriz de compatibilidade (`docs/compat-matrix.md`,
   regenerada e verificada no CI por `cargo xtask compat-report`)
-- **Código:** Conventional Commits + checagens do CI (`cargo fmt --all -- --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`,
+- **Código:** Conventional Commits + checagens do CI (`cargo xtask check` para
+  `fmt`, `clippy` padrão e `--all-features`, links, pins e drift de docs;
   `cargo test --workspace`, `cargo deny --locked check advisories bans licenses sources`,
-  `cargo xtask compat-report` / `engine-report` / `engine-spec` quando aplicável,
+  `cargo xtask sync-docs` quando alterar tabelas/placares gerados,
   e [`docs/FUZZING.md`](./docs/FUZZING.md) para parsers/limites da VM)
 - **Anti-regressão:** CI verde e baselines de performance e de teste
   preservadas (o RD Sentinel foi retirado; ver ADR 010)

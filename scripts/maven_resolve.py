@@ -1,18 +1,44 @@
 """Resolve dependências Maven (compile/runtime, transitivas) de Google Maven + Maven Central.
 Saída: lista de jars (AAR -> classes.jar extraído) em jars/. Uso: maven_resolve.py out_dir coord...
 """
-import os, re, sys, zipfile, urllib.request, urllib.error, xml.etree.ElementTree as ET
-REPOS = ["https://dl.google.com/dl/android/maven2/", "https://repo1.maven.org/maven2/"]
+import os, re, sys, time, zipfile, urllib.request, urllib.error, xml.etree.ElementTree as ET
+REPOS = [
+    "https://dl.google.com/dl/android/maven2/",
+    "https://repo1.maven.org/maven2/",
+    "https://maven-central.storage-download.googleapis.com/maven2/",
+]
+USER_AGENT = "RustyDroid-maven-resolve/1.0"
+TRANSIENT_HTTP_CODES = {429, 500, 502, 503, 504}
+MAX_RETRIES = 4
+RETRY_BASE_DELAY = 0.5
 CACHE = {}
 def fetch(rel):
     if rel in CACHE: return CACHE[rel]
+    saw_transient = False
     for r in REPOS:
-        try:
-            with urllib.request.urlopen(r + rel, timeout=120) as f:
-                data = f.read(); CACHE[rel] = (r, data); return CACHE[rel]
-        except urllib.error.HTTPError:
-            continue
-    CACHE[rel] = None; return None
+        req = urllib.request.Request(r + rel, headers={"User-Agent": USER_AGENT})
+        for attempt in range(MAX_RETRIES):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as f:
+                    data = f.read(); CACHE[rel] = (r, data); return CACHE[rel]
+            except urllib.error.HTTPError as e:
+                if e.code in TRANSIENT_HTTP_CODES:
+                    saw_transient = True
+                    if attempt + 1 < MAX_RETRIES:
+                        time.sleep(RETRY_BASE_DELAY * (2 ** attempt))
+                        continue
+                    print(f"WARN fetch {r + rel}: HTTP {e.code}", file=sys.stderr)
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                saw_transient = True
+                if attempt + 1 < MAX_RETRIES:
+                    time.sleep(RETRY_BASE_DELAY * (2 ** attempt))
+                    continue
+                print(f"WARN fetch {r + rel}: {e}", file=sys.stderr)
+                break
+    if not saw_transient:
+        CACHE[rel] = None
+    return None
 def strip(t): return t.split('}', 1)[1] if t.startswith('{') else t
 def kids(el, name): return [c for c in el if strip(c.tag) == name]
 def text(el, name):
@@ -108,4 +134,6 @@ def main():
                             with open(jar, 'wb') as f: f.write(z.read('classes.jar'))
                 break
     print('RESOLVED', len(seen))
-main()
+
+if __name__ == "__main__":
+    main()

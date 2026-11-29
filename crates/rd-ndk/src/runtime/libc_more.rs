@@ -1013,8 +1013,9 @@ impl Runtime {
                     let d = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map_err(|_| ioerr("relógio anterior a 1970"))?;
-                    self.write(a[0], &(d.as_secs() as i64).to_le_bytes())?;
-                    self.write(a[0] + 8, &i64::from(d.subsec_micros()).to_le_bytes())?;
+                    // `struct timeval` has the same two-word ABI layout as `struct timespec`
+                    // (8 bytes on LP32 ARM, 16 bytes on LP64).
+                    self.write_timespec(a[0], d.as_secs() as i64, d.subsec_micros())?;
                 }
                 int_ret(0)
             }
@@ -1292,6 +1293,12 @@ impl Runtime {
             "__strrchr_chk" => {
                 // (s, c, slen): como strrchr; c == 0 aponta para o NUL final.
                 let s = self.c_string(a[0])?;
+                if s.len() as u64 >= a[2] {
+                    return Err(RdError::new(
+                        "NATIVE_ABORT",
+                        "__strrchr_chk: buffer overflow",
+                    ));
+                }
                 let c = a[1] as u8;
                 let at = if c == 0 {
                     Some(s.len())
@@ -1826,5 +1833,38 @@ mod tests {
             u64::from(u32::MAX)
         );
         assert_eq!(call(&mut rt, "strtoull", &[neg1, 0, 10]).bits, u64::MAX);
+    }
+
+    #[test]
+    fn arm32_gettimeofday_respects_lp32_timeval_and_strrchr_chk_aborts_on_overflow() {
+        let mut rt =
+            super::super::p0_242_255_tests::mock_runtime(Abi::Arm).expect("arm mock runtime");
+
+        // struct timeval is 8 bytes on ARM32; trailing canary at +8 must survive.
+        let mut tv_buf = [0u8; 16];
+        tv_buf[8..12].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let tv = rt.alloc_bytes(&tv_buf).unwrap();
+        assert_eq!(call(&mut rt, "gettimeofday", &[tv, 0]).bits, 0);
+        let raw = rt.read(tv, 12).unwrap();
+        let tv_sec = i32::from_le_bytes(raw[0..4].try_into().unwrap());
+        let tv_usec = i32::from_le_bytes(raw[4..8].try_into().unwrap());
+        assert!(tv_sec > 0, "tv_sec must be populated");
+        assert!(
+            (0..1_000_000).contains(&tv_usec),
+            "tv_usec out of range: {tv_usec}"
+        );
+        assert_eq!(
+            &raw[8..12],
+            &[0xDE, 0xAD, 0xBE, 0xEF],
+            "LP32 gettimeofday must not overwrite past 8 bytes"
+        );
+
+        let s = cstr(&mut rt, b"abc");
+        let hit = call(&mut rt, "__strrchr_chk", &[s, b'b' as u64, 4]).bits;
+        assert_eq!(hit, s + 1);
+        assert!(matches!(
+            rt.libc_more("__strrchr_chk", &[s, b'b' as u64, 3]),
+            Err(ref e) if e.code == "NATIVE_ABORT"
+        ));
     }
 }
