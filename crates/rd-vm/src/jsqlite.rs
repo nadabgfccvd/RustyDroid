@@ -2138,20 +2138,18 @@ mod tests {
 
         let mut vm = Engine::new(Vec::new(), crate::VmConfig::default());
         let db = new_db(&mut vm, ":memory:conflict_bounds_test").unwrap();
-        let tbl = Value::Obj(
-            crate::intrinsics::alloc_string(&mut vm, "items".to_string()).unwrap(),
-        );
+        let tbl = crate::intrinsics::alloc_string(&mut vm, "items".to_string()).unwrap();
         let cv = vm
             .heap
             .alloc_instance("Landroid/content/ContentValues;".to_string(), Vec::new())
             .unwrap();
-        let k = Value::Obj(crate::intrinsics::alloc_string(&mut vm, "k".to_string()).unwrap());
-        let v = Value::Obj(crate::intrinsics::alloc_string(&mut vm, "v".to_string()).unwrap());
+        let k = crate::intrinsics::alloc_string(&mut vm, "k".to_string()).unwrap();
+        let v = crate::intrinsics::alloc_string(&mut vm, "v".to_string()).unwrap();
         vm.invoke_instance(
             cv,
             "put",
             "(Ljava/lang/String;Ljava/lang/String;)V",
-            &[k, v],
+            &[Value::Obj(k), Value::Obj(v)],
         )
         .unwrap();
 
@@ -2162,12 +2160,12 @@ mod tests {
             "insertWithOnConflict",
             "(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;I)J",
             db,
-            &[tbl.clone(), Value::Null, Value::Obj(cv), Value::Int(-1)],
+            &[Value::Obj(tbl), Value::Null, Value::Obj(cv), Value::Int(-1)],
         );
         assert!(
             matches!(
-                ins,
-                Err(VmExit::Exception(ref t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+                &ins,
+                Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IllegalArgumentException;"
             ),
             "insertWithOnConflict(-1) must throw IllegalArgumentException, got {ins:?}"
         );
@@ -2179,12 +2177,18 @@ mod tests {
             "updateWithOnConflict",
             "(Ljava/lang/String;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;I)I",
             db,
-            &[tbl, Value::Obj(cv), Value::Null, Value::Null, Value::Int(-1)],
+            &[
+                Value::Obj(tbl),
+                Value::Obj(cv),
+                Value::Null,
+                Value::Null,
+                Value::Int(-1),
+            ],
         );
         assert!(
             matches!(
-                upd,
-                Err(VmExit::Exception(ref t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+                &upd,
+                Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IllegalArgumentException;"
             ),
             "updateWithOnConflict(-1) must throw IllegalArgumentException, got {upd:?}"
         );

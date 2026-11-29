@@ -430,7 +430,7 @@ pub fn static_intrinsic(
                 let abs = absolute(&candidate);
                 if !v.files.contains_key(&abs) && !v.dirs.contains(&abs) {
                     v.files.insert(abs, Vec::new());
-                    return candidate;
+                    break candidate;
                 }
             });
             new_file(vm, &p)?

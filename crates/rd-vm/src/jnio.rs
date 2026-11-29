@@ -457,7 +457,8 @@ pub(crate) fn instance_intrinsic(
                 geti(vm, recv, "bb_direct", 0) != 0,
                 geti(vm, recv, "bb_ro", 0) != 0,
             )?;
-            put(vm, dup, "bb_mark", Value::Int(geti(vm, recv, "bb_mark", -1)))?;
+            let mark = geti(vm, recv, "bb_mark", -1);
+            put(vm, dup, "bb_mark", Value::Int(mark))?;
             Value::Obj(dup)
         }
         ("slice", "()Ljava/nio/ByteBuffer;") => {
@@ -484,7 +485,8 @@ pub(crate) fn instance_intrinsic(
                 geti(vm, recv, "bb_direct", 0) != 0,
                 true,
             )?;
-            put(vm, ro, "bb_mark", Value::Int(geti(vm, recv, "bb_mark", -1)))?;
+            let mark = geti(vm, recv, "bb_mark", -1);
+            put(vm, ro, "bb_mark", Value::Int(mark))?;
             Value::Obj(ro)
         }
         ("compact", "()Ljava/nio/ByteBuffer;") => {
@@ -978,7 +980,7 @@ mod tests {
 
     #[test]
     fn has_array_array_offset_and_mark_preservation() {
-        let mut vm = Engine::new(vec![], VmConfig::default());
+        let mut vm = vm();
         let buf = obj_of(
             call_static(
                 &mut vm,
@@ -998,13 +1000,26 @@ mod tests {
             Value::Int(0)
         );
 
-        call_inst(&mut vm, buf, "position", "(I)Ljava/nio/Buffer;", &[Value::Int(2)]).unwrap();
+        call_inst(
+            &mut vm,
+            buf,
+            "position",
+            "(I)Ljava/nio/Buffer;",
+            &[Value::Int(2)],
+        )
+        .unwrap();
         call_inst(&mut vm, buf, "mark", "()Ljava/nio/Buffer;", &[]).unwrap();
-        call_inst(&mut vm, buf, "position", "(I)Ljava/nio/Buffer;", &[Value::Int(5)]).unwrap();
+        call_inst(
+            &mut vm,
+            buf,
+            "position",
+            "(I)Ljava/nio/Buffer;",
+            &[Value::Int(5)],
+        )
+        .unwrap();
 
-        let dup = obj_of(
-            call_inst(&mut vm, buf, "duplicate", "()Ljava/nio/ByteBuffer;", &[]).unwrap(),
-        );
+        let d = call_inst(&mut vm, buf, "duplicate", "()Ljava/nio/ByteBuffer;", &[]).unwrap();
+        let dup = obj_of(d);
         call_inst(&mut vm, dup, "reset", "()Ljava/nio/Buffer;", &[]).unwrap();
         assert_eq!(
             call_inst(&mut vm, dup, "position", "()I", &[]).unwrap(),

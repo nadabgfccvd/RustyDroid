@@ -571,11 +571,10 @@ fn create_temp_file_validates_prefix_and_never_collides_after_delete() {
         )
         .expect("createTempFile 2"),
     );
-    let p2 = as_str(
-        &e,
-        e.invoke_instance(f2, "getPath", "()Ljava/lang/String;", &[])
-            .expect("f2.getPath"),
-    );
+    let p2_val = e
+        .invoke_instance(f2, "getPath", "()Ljava/lang/String;", &[])
+        .expect("f2.getPath");
+    let p2 = as_str(&e, p2_val);
     // Write a payload to f2, delete f1, then allocate f3 and ensure f2 is not overwritten.
     let fos = e
         .heap
@@ -603,11 +602,10 @@ fn create_temp_file_validates_prefix_and_never_collides_after_delete() {
         )
         .expect("createTempFile 3"),
     );
-    let p3 = as_str(
-        &e,
-        e.invoke_instance(f3, "getPath", "()Ljava/lang/String;", &[])
-            .expect("f3.getPath"),
-    );
+    let p3_val = e
+        .invoke_instance(f3, "getPath", "()Ljava/lang/String;", &[])
+        .expect("f3.getPath");
+    let p3 = as_str(&e, p3_val);
     assert_ne!(p2, p3, "temp file path must not collide after deletion");
     assert_eq!(
         e.invoke_instance(f2, "length", "()J", &[])
