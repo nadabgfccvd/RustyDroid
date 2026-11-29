@@ -1244,9 +1244,16 @@ mod tests {
 
         let k_count = str_val(&mut vm, "count");
         let put_i = "(Ljava/lang/String;I)Lorg/json/JSONObject;";
-        call(&mut vm, obj, "put", put_i, &[k_count.clone(), Value::Int(0)]);
+        call(
+            &mut vm,
+            obj,
+            "put",
+            put_i,
+            &[k_count.clone(), Value::Int(0)],
+        );
         let has_s = "(Ljava/lang/String;)Z";
-        let has_count = call(&mut vm, obj, "has", has_s, &[k_count.clone()]);
+        let k_count_arg = std::slice::from_ref(&k_count);
+        let has_count = call(&mut vm, obj, "has", has_s, k_count_arg);
         assert_eq!(has_count, Value::Int(1));
         let get_i = "(Ljava/lang/String;)I";
         let got_count = call(&mut vm, obj, "getInt", get_i, &[k_count]);
@@ -1264,9 +1271,10 @@ mod tests {
         let k_null = str_val(&mut vm, "n");
         let put_o = "(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;";
         call(&mut vm, obj, "put", put_o, &[k_null.clone(), null_sentinel]);
-        let has_null = call(&mut vm, obj, "has", has_s, &[k_null.clone()]);
+        let k_null_arg = std::slice::from_ref(&k_null);
+        let has_null = call(&mut vm, obj, "has", has_s, k_null_arg);
         assert_eq!(has_null, Value::Int(1));
-        let is_null = call(&mut vm, obj, "isNull", has_s, &[k_null.clone()]);
+        let is_null = call(&mut vm, obj, "isNull", has_s, k_null_arg);
         assert_eq!(is_null, Value::Int(1));
 
         // Java null removes the key.
@@ -1285,7 +1293,13 @@ mod tests {
         let mut vm = Engine::new(Vec::new(), VmConfig::default());
         let arr = alloc_obj(&mut vm, JSON_ARRAY);
         call(&mut vm, arr, "<init>", "()V", &[]);
-        call(&mut vm, arr, "put", "(I)Lorg/json/JSONArray;", &[Value::Int(0)]);
+        call(
+            &mut vm,
+            arr,
+            "put",
+            "(I)Lorg/json/JSONArray;",
+            &[Value::Int(0)],
+        );
         let is_null = call(&mut vm, arr, "isNull", "(I)Z", &[Value::Int(0)]);
         assert_eq!(is_null, Value::Int(0));
         let got_zero = call(&mut vm, arr, "getInt", "(I)I", &[Value::Int(0)]);
