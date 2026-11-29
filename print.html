@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "rust";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-7adebd5e.js";
+            window.path_to_searchindex_js = "searchindex-64339a56.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b1665057.js"></script>
@@ -5836,12 +5836,12 @@ a Lei nº 1 proíbe pânico — falhas são sempre
 <code>rd-engine-wasm</code>).</p>
 <h2 id="layout"><a class="header" href="#layout">Layout</a></h2>
 <ul>
-<li><code>crates/rd-apk/fuzz/</code> — targets <code>zip</code>, <code>axml</code>, <code>arsc</code>, <code>apk_full</code></li>
+<li><code>crates/rd-apk/fuzz/</code> — targets <code>zip</code>, <code>axml</code>, <code>arsc</code>, <code>apk_full</code>, <code>xapk</code>, <code>paged_zip</code></li>
 <li><code>crates/rd-dex/fuzz/</code> — target <code>dex</code> (parse + render das primeiras classes)</li>
 <li><code>crates/rd-ndk/fuzz/</code> — target <code>elf</code> (parser ELF32/64 de <code>.so</code> não confiável)</li>
 <li><code>crates/rd-engine-wasm/fuzz/</code> — target <code>wasm_module</code> (parser + validador + interpretador WASM, M11 S1)</li>
 </ul>
-<p>Todos os 7 targets entram na campanha noturna (<code>.github/workflows/fuzz.yml</code>), no
+<p>Todos os 9 targets entram na campanha noturna (<code>.github/workflows/fuzz.yml</code>), no
 job <code>fuzz-build</code> do CI e no script <code>scripts/fuzz-campaign.sh</code>.</p>
 <p>Os crates de fuzz ficam FORA do workspace principal (padrão <code>cargo-fuzz</code>) para
 não contaminar o MSRV nem o lockfile de produção. Por isso os comandos
@@ -5849,7 +5849,7 @@ não contaminar o MSRV nem o lockfile de produção. Por isso os comandos
 raiz do repositório.</p>
 <h2 id="rodando"><a class="header" href="#rodando">Rodando</a></h2>
 <pre><code class="language-bash">cargo install cargo-fuzz
-(cd crates/rd-apk &amp;&amp; cargo +nightly fuzz build)               # valida os 4 targets de APK
+(cd crates/rd-apk &amp;&amp; cargo +nightly fuzz build)               # valida os 6 targets de APK/XAPK/PagedZip
 (cd crates/rd-dex &amp;&amp; cargo +nightly fuzz build)               # valida o target DEX
 (cd crates/rd-ndk &amp;&amp; cargo +nightly fuzz build)               # valida o target ELF
 (cd crates/rd-engine-wasm &amp;&amp; cargo +nightly fuzz build)       # valida o target WASM
@@ -5862,7 +5862,7 @@ raiz do repositório.</p>
 <h2 id="política"><a class="header" href="#política">Política</a></h2>
 <ul>
 <li>O DoD do M1 pede fuzz 24 h sem crash antes de declarar o parser “estável”.
-O script <code>scripts/fuzz-campaign.sh</code> roda os 7 targets em paralelo por 24 h e
+O script <code>scripts/fuzz-campaign.sh</code> roda os 9 targets em paralelo por 24 h e
 arquiva os crashes (se houver) para abertura de issue com o input minimizado.</li>
 <li>O CI roda <code>cargo fuzz build</code> (compilação em nightly, sem execução) para
 garantir que os targets não apodrecem entre milestones.</li>
