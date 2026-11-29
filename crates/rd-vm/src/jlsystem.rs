@@ -297,7 +297,8 @@ mod tests {
             .alloc_array_zeroed(crate::heap::ElemKind::Obj, 3, "[Ljava/lang/String;")
             .unwrap();
         let s0 = vm.heap.alloc_string("ok".to_string()).unwrap();
-        let bad = crate::boxes::box_value(&mut vm, "Ljava/lang/Integer;", Value::Int(7)).unwrap();
+        let int_cls = "Ljava/lang/Integer;";
+        let bad = crate::boxes::box_value(&mut vm, int_cls, Value::Int(7)).unwrap();
         {
             let elems = vm.heap.array_elems_mut(src).unwrap();
             elems[0] = Value::Obj(s0);
@@ -307,8 +308,9 @@ mod tests {
 
         // Copying [0..2] (String + null) into String[] succeeds.
         arraycopy(&mut vm, &Value::Obj(src), 0, &Value::Obj(dst), 0, 2).unwrap();
-        assert_eq!(vm.heap.as_array_elems(dst).unwrap().0[0], Value::Obj(s0));
-        assert_eq!(vm.heap.as_array_elems(dst).unwrap().0[1], Value::Null);
+        let dst_elems = vm.heap.as_array_elems(dst).unwrap().0;
+        assert_eq!(dst_elems[0], Value::Obj(s0));
+        assert_eq!(dst_elems[1], Value::Null);
 
         // Copying [0..3] throws ArrayStoreException on the Integer element.
         let res = arraycopy(&mut vm, &Value::Obj(src), 0, &Value::Obj(dst), 0, 3);

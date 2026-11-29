@@ -186,6 +186,10 @@ fn new_array(vm: &mut Engine, v: serde_json::Value) -> Result<Value, VmExit> {
     Ok(Value::Obj(r))
 }
 
+fn box_val(vm: &mut Engine, cls: &str, v: Value) -> Result<Value, VmExit> {
+    Ok(Value::Obj(crate::boxes::box_value(vm, cls, v)?))
+}
+
 /// JSON → guest value (`Value::Obj` for nested documents and boxed primitives,
 /// matching `org.json`'s `Object`-returning `get`/`opt`/`remove` contracts).
 fn to_value(vm: &mut Engine, j: &serde_json::Value) -> Result<Value, VmExit> {
@@ -195,24 +199,13 @@ fn to_value(vm: &mut Engine, j: &serde_json::Value) -> Result<Value, VmExit> {
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 if let Ok(small) = i32::try_from(i) {
-                    Value::Obj(crate::boxes::box_value(
-                        vm,
-                        "Ljava/lang/Integer;",
-                        Value::Int(small),
-                    )?)
+                    box_val(vm, "Ljava/lang/Integer;", Value::Int(small))?
                 } else {
-                    Value::Obj(crate::boxes::box_value(
-                        vm,
-                        "Ljava/lang/Long;",
-                        Value::Long(i),
-                    )?)
+                    box_val(vm, "Ljava/lang/Long;", Value::Long(i))?
                 }
             } else {
-                Value::Obj(crate::boxes::box_value(
-                    vm,
-                    "Ljava/lang/Double;",
-                    Value::Double(n.as_f64().unwrap_or(0.0)),
-                )?)
+                let d = n.as_f64().unwrap_or(0.0);
+                box_val(vm, "Ljava/lang/Double;", Value::Double(d))?
             }
         }
         serde_json::Value::String(s) => jstr(vm, s.clone())?,
@@ -271,14 +264,14 @@ fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serd
                 }
                 Some("Ljava/lang/Float;") => {
                     if let Ok(Value::Float(f)) = vm.heap.get_field(*r, "value") {
-                        return serde_json::Number::from_f64(f64::from(f))
-                            .map_or(serde_json::Value::Null, serde_json::Value::Number);
+                        let num = serde_json::Number::from_f64(f64::from(f));
+                        return num.map_or(serde_json::Value::Null, serde_json::Value::Number);
                     }
                 }
                 Some("Ljava/lang/Double;") => {
                     if let Ok(Value::Double(d)) = vm.heap.get_field(*r, "value") {
-                        return serde_json::Number::from_f64(d)
-                            .map_or(serde_json::Value::Null, serde_json::Value::Number);
+                        let num = serde_json::Number::from_f64(d);
+                        return num.map_or(serde_json::Value::Null, serde_json::Value::Number);
                     }
                 }
                 Some("Ljava/lang/Character;") => {
@@ -295,7 +288,8 @@ fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serd
                         let mut map = serde_json::Map::new();
                         for (k, val) in entries {
                             if let Value::Obj(ko) = k {
-                                let key = vm.heap.as_str(*ko).unwrap_or_default().to_string();
+                                let raw = vm.heap.as_str(*ko).unwrap_or_default();
+                                let key = raw.to_string();
                                 map.insert(key, from_value_depth(vm, val, false, depth + 1));
                             }
                         }
@@ -439,10 +433,8 @@ fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<V
             match inner {
                 Value::Null => null_value(vm)?,
                 Value::Obj(r) => {
-                    let keep = vm
-                        .heap
-                        .class_of(r)
-                        .is_ok_and(|c| WRAP_PASSTHROUGH.contains(&c));
+                    let cls = vm.heap.class_of(r).ok();
+                    let keep = cls.is_some_and(|c| WRAP_PASSTHROUGH.contains(&c));
                     if keep {
                         Value::Obj(r)
                     } else {
@@ -1218,9 +1210,8 @@ mod tests {
     use crate::VmConfig;
 
     fn alloc_obj(vm: &mut Engine, class: &str) -> ObjRef {
-        vm.heap
-            .alloc_instance(class.to_string(), Vec::new())
-            .expect("alloc")
+        let r = vm.heap.alloc_instance(class.to_string(), Vec::new());
+        r.expect("alloc")
     }
 
     fn str_val(vm: &mut Engine, s: &str) -> Value {
@@ -1229,7 +1220,10 @@ mod tests {
 
     fn as_rust_str(vm: &Engine, v: Value) -> String {
         match v {
-            Value::Obj(r) => vm.heap.as_str(r).expect("string").to_string(),
+            Value::Obj(r) => {
+                let s = vm.heap.as_str(r).expect("string");
+                s.to_string()
+            }
             other => panic!("expected string, got {other:?}"),
         }
     }
@@ -1303,7 +1297,8 @@ mod tests {
         // Negative and huge sparse indices must fail cleanly with JSONException.
         let elem = str_val(&mut vm, "x");
         let put_io = "(ILjava/lang/Object;)Lorg/json/JSONArray;";
-        let neg_put = vm.invoke_instance(arr, "put", put_io, &[Value::Int(-1), elem.clone()]);
+        let neg_args = [Value::Int(-1), elem.clone()];
+        let neg_put = vm.invoke_instance(arr, "put", put_io, &neg_args);
         assert!(matches!(neg_put, Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION));
         let too_big = Value::Int((MAX_JSON_ARRAY_INDEX + 1) as i32);
         let huge_put = vm.invoke_instance(arr, "put", put_io, &[too_big, elem]);
@@ -1313,7 +1308,8 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(500), "]".repeat(500));
         let deep_arr = alloc_obj(&mut vm, JSON_ARRAY);
         let deep_s = str_val(&mut vm, &deep);
-        let deep_res = vm.invoke_instance(deep_arr, "<init>", "(Ljava/lang/String;)V", &[deep_s]);
+        let init_s = "(Ljava/lang/String;)V";
+        let deep_res = vm.invoke_instance(deep_arr, "<init>", init_s, &[deep_s]);
         assert!(matches!(deep_res, Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION));
     }
 

@@ -1739,11 +1739,16 @@ mod data_input_stream_tests {
         assert_eq!(call(&mut vm, d, "read", "()I").unwrap(), Value::Int(-1));
     }
 
+    fn alloc_reader(vm: &mut Engine, cls: &str) -> ObjRef {
+        let r = vm.heap.alloc_instance(cls.to_string(), vec![]);
+        r.unwrap()
+    }
+
     #[test]
     fn cyclic_and_overly_deep_reader_chains_throw_io_exception() {
         let mut vm = Engine::new(vec![], Default::default());
-        let a = vm.heap.alloc_instance(BR.to_string(), vec![]).unwrap();
-        let b = vm.heap.alloc_instance(BR.to_string(), vec![]).unwrap();
+        let a = alloc_reader(&mut vm, BR);
+        let b = alloc_reader(&mut vm, BR);
         rput(
             &mut vm,
             a,
@@ -1773,7 +1778,7 @@ mod data_input_stream_tests {
             Err(VmExit::Exception(t)) if t.class == "Ljava/io/IOException;"
         ));
 
-        let mut cur = vm.heap.alloc_instance(SR.to_string(), vec![]).unwrap();
+        let mut cur = alloc_reader(&mut vm, SR);
         rput(
             &mut vm,
             cur,
@@ -1787,7 +1792,7 @@ mod data_input_stream_tests {
             },
         );
         for _ in 0..=MAX_READER_CHAIN_DEPTH {
-            let wrap = vm.heap.alloc_instance(BR.to_string(), vec![]).unwrap();
+            let wrap = alloc_reader(&mut vm, BR);
             rput(
                 &mut vm,
                 wrap,

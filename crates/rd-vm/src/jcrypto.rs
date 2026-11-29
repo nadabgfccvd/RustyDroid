@@ -1132,7 +1132,8 @@ fn sig_bytes(vm: &mut Engine, args: &[Value], sig: &str) -> Result<Option<Vec<u8
         })?;
         return Ok(Some(slice));
     }
-    if let Value::Obj(&o) = first {
+    if let Value::Obj(o) = first {
+        let o = *o;
         if vm.heap.as_array_elems(o).is_ok() {
             return Ok(Some(bytes_of(vm, first)));
         }
@@ -1153,11 +1154,10 @@ fn sig_bytes(vm: &mut Engine, args: &[Value], sig: &str) -> Result<Option<Vec<u8
             let lim_clamped = lim.min(all.len().saturating_sub(base));
             let start = base.saturating_add(pos).min(all.len());
             let end = base.saturating_add(lim_clamped).min(all.len());
-            let out = if start <= end {
-                all[start..end].to_vec()
-            } else {
-                Vec::new()
-            };
+            let mut out = Vec::new();
+            if start <= end {
+                out = all[start..end].to_vec();
+            }
             put(vm, o, "bb_pos", Value::Int(lim_clamped as i32))?;
             return Ok(Some(out));
         }

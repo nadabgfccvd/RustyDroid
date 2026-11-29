@@ -1157,7 +1157,8 @@ fn char_buffer_static(
 }
 
 fn elem_char(elems: &[Value], at: usize) -> i32 {
-    elems.get(at).and_then(|v| v.as_int().ok()).unwrap_or(0) & 0xFFFF
+    let v = elems.get(at).and_then(|v| v.as_int().ok());
+    v.unwrap_or(0) & 0xFFFF
 }
 
 fn char_buffer_instance(
@@ -1989,7 +1990,8 @@ mod tests {
         assert_eq!(len, Value::Int(3));
         let c0 = cb_call(&mut vm, cb, "charAt", "(I)C", &[Value::Int(0)]);
         assert_eq!(c0, Value::Int(i32::from(b'c')));
-        let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(3)]);
+        let oob_arg = [Value::Int(3)];
+        let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &oob_arg);
         assert!(matches!(
             oob,
             Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IndexOutOfBoundsException;"
