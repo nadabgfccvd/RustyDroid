@@ -253,45 +253,41 @@ fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serd
             if let Some(d) = vm.fw.org_json.docs.get(r) {
                 return d.clone();
             }
-            if let Some(c) = cls {
-                match c {
-                    "Ljava/lang/Boolean;" => {
-                        let on =
-                            matches!(vm.heap.get_field(*r, "value"), Ok(Value::Int(i)) if i != 0);
-                        return serde_json::Value::Bool(on);
-                    }
-                    "Ljava/lang/Byte;" | "Ljava/lang/Short;" | "Ljava/lang/Integer;" => {
-                        if let Ok(Value::Int(i)) = vm.heap.get_field(*r, "value") {
-                            return serde_json::Value::Number(serde_json::Number::from(i));
-                        }
-                    }
-                    "Ljava/lang/Long;" => {
-                        if let Ok(Value::Long(l)) = vm.heap.get_field(*r, "value") {
-                            return serde_json::Value::Number(serde_json::Number::from(l));
-                        }
-                    }
-                    "Ljava/lang/Float;" => {
-                        if let Ok(Value::Float(f)) = vm.heap.get_field(*r, "value") {
-                            return serde_json::Number::from_f64(f64::from(f))
-                                .map(serde_json::Value::Number)
-                                .unwrap_or(serde_json::Value::Null);
-                        }
-                    }
-                    "Ljava/lang/Double;" => {
-                        if let Ok(Value::Double(d)) = vm.heap.get_field(*r, "value") {
-                            return serde_json::Number::from_f64(d)
-                                .map(serde_json::Value::Number)
-                                .unwrap_or(serde_json::Value::Null);
-                        }
-                    }
-                    "Ljava/lang/Character;" => {
-                        if let Ok(Value::Int(c)) = vm.heap.get_field(*r, "value") {
-                            let s = String::from_utf16_lossy(&[c as u16]);
-                            return serde_json::Value::String(s);
-                        }
-                    }
-                    _ => {}
+            match cls {
+                Some("Ljava/lang/Boolean;") => {
+                    let field = vm.heap.get_field(*r, "value");
+                    let on = matches!(field, Ok(Value::Int(i)) if i != 0);
+                    return serde_json::Value::Bool(on);
                 }
+                Some("Ljava/lang/Byte;" | "Ljava/lang/Short;" | "Ljava/lang/Integer;") => {
+                    if let Ok(Value::Int(i)) = vm.heap.get_field(*r, "value") {
+                        return serde_json::Value::Number(serde_json::Number::from(i));
+                    }
+                }
+                Some("Ljava/lang/Long;") => {
+                    if let Ok(Value::Long(l)) = vm.heap.get_field(*r, "value") {
+                        return serde_json::Value::Number(serde_json::Number::from(l));
+                    }
+                }
+                Some("Ljava/lang/Float;") => {
+                    if let Ok(Value::Float(f)) = vm.heap.get_field(*r, "value") {
+                        return serde_json::Number::from_f64(f64::from(f))
+                            .map_or(serde_json::Value::Null, serde_json::Value::Number);
+                    }
+                }
+                Some("Ljava/lang/Double;") => {
+                    if let Ok(Value::Double(d)) = vm.heap.get_field(*r, "value") {
+                        return serde_json::Number::from_f64(d)
+                            .map_or(serde_json::Value::Null, serde_json::Value::Number);
+                    }
+                }
+                Some("Ljava/lang/Character;") => {
+                    if let Ok(Value::Int(c)) = vm.heap.get_field(*r, "value") {
+                        let s = String::from_utf16_lossy(&[c as u16]);
+                        return serde_json::Value::String(s);
+                    }
+                }
+                _ => {}
             }
             if depth < MAX_CONVERT_DEPTH {
                 match vm.fw.objects.get(r) {
@@ -411,6 +407,22 @@ fn as_boolean(j: &serde_json::Value) -> Result<bool, VmExit> {
 // JSONObject
 // ---------------------------------------------------------------------------
 
+/// Classes passed through unchanged by `JSONObject.wrap(Object)`.
+const WRAP_PASSTHROUGH: &[&str] = &[
+    JSON_OBJECT,
+    JSON_ARRAY,
+    JSON_NULL,
+    "Ljava/lang/String;",
+    "Ljava/lang/Boolean;",
+    "Ljava/lang/Byte;",
+    "Ljava/lang/Character;",
+    "Ljava/lang/Short;",
+    "Ljava/lang/Integer;",
+    "Ljava/lang/Long;",
+    "Ljava/lang/Float;",
+    "Ljava/lang/Double;",
+];
+
 fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<Value>, VmExit> {
     Ok(Some(match name {
         "numberToString" => {
@@ -432,23 +444,10 @@ fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<V
             match inner {
                 Value::Null => null_value(vm)?,
                 Value::Obj(r) => {
-                    let keep = matches!(
-                        vm.heap.class_of(r).ok(),
-                        Some(
-                            JSON_OBJECT
-                                | JSON_ARRAY
-                                | JSON_NULL
-                                | "Ljava/lang/String;"
-                                | "Ljava/lang/Boolean;"
-                                | "Ljava/lang/Byte;"
-                                | "Ljava/lang/Character;"
-                                | "Ljava/lang/Short;"
-                                | "Ljava/lang/Integer;"
-                                | "Ljava/lang/Long;"
-                                | "Ljava/lang/Float;"
-                                | "Ljava/lang/Double;"
-                        )
-                    );
+                    let keep = vm
+                        .heap
+                        .class_of(r)
+                        .is_ok_and(|c| WRAP_PASSTHROUGH.contains(&c));
                     if keep {
                         Value::Obj(r)
                     } else {
@@ -516,7 +515,7 @@ fn object_instance(
             let Some(Value::Obj(tok)) = args.first() else {
                 return Err(exc("JSONTokener is null"));
             };
-            match tokener_next_json(vm, *tok)? {
+            match tokener_next_json(vm, *tok) {
                 Some(obj @ serde_json::Value::Object(_)) => obj,
                 _ => return Err(exc("Value from JSONTokener is not a JSONObject")),
             }
@@ -715,7 +714,8 @@ fn object_instance(
                     return Err(exc("Names must be non-null"));
                 }
                 Some(v) => {
-                    sval(vm, Some(v)).unwrap_or_else(|| as_string(&from_value(vm, v, false)))
+                    let fallback = || as_string(&from_value(vm, v, false));
+                    sval(vm, Some(v)).unwrap_or_else(fallback)
                 }
             };
             let is_obj_overload = sig.starts_with("(Ljava/lang/String;Ljava/lang/Object;)");
@@ -824,6 +824,10 @@ fn null_instance(
 // JSONArray
 // ---------------------------------------------------------------------------
 
+fn get_opt(a: &[serde_json::Value], i: i32) -> Option<&serde_json::Value> {
+    usize::try_from(i).ok().and_then(|u| a.get(u))
+}
+
 fn array_instance(
     vm: &mut Engine,
     name: &str,
@@ -844,7 +848,7 @@ fn array_instance(
             let Some(Value::Obj(tok)) = args.first() else {
                 return Err(exc("JSONTokener is null"));
             };
-            match tokener_next_json(vm, *tok)? {
+            match tokener_next_json(vm, *tok) {
                 Some(arr @ serde_json::Value::Array(_)) => arr,
                 _ => return Err(exc("Value from JSONTokener is not a JSONArray")),
             }
@@ -870,9 +874,6 @@ fn array_instance(
         _ => Vec::new(),
     };
     let idx = int_arg(args, 0);
-    fn get_opt(a: &[serde_json::Value], i: i32) -> Option<&serde_json::Value> {
-        usize::try_from(i).ok().and_then(|u| a.get(u))
-    }
     let check = |i: i32, len: usize| -> Result<usize, VmExit> {
         if i < 0 || i as usize >= len {
             Err(exc(format!("Index {i} out of range [0..{len})")))
@@ -901,7 +902,7 @@ fn array_instance(
                     .filter(|v| !v.is_null())
                     .and_then(|v| as_int(v).ok())
                     .map(Value::Int)
-                    .unwrap_or(Value::Int(int_arg(args, 1)))
+                    .unwrap_or_else(|| Value::Int(int_arg(args, 1)))
             } else {
                 Value::Int(as_int(&arr[check(idx, arr.len())?])?)
             }
@@ -949,7 +950,7 @@ fn array_instance(
                     .filter(|v| !v.is_null())
                     .and_then(|v| as_boolean(v).ok())
                     .map(|b| Value::Int(i32::from(b)))
-                    .unwrap_or(Value::Int(int_arg(args, 1)))
+                    .unwrap_or_else(|| Value::Int(int_arg(args, 1)))
             } else {
                 Value::Int(i32::from(as_boolean(&arr[check(idx, arr.len())?])?))
             }
@@ -1082,30 +1083,25 @@ fn array_instance(
 // JSONTokener
 // ---------------------------------------------------------------------------
 
-fn tokener_next_json(vm: &mut Engine, tok: ObjRef) -> Result<Option<serde_json::Value>, VmExit> {
-    let Some((text, mut pos)) = vm.fw.org_json.tokens.get(&tok).cloned() else {
-        return Ok(None);
-    };
+fn tokener_next_json(vm: &mut Engine, tok: ObjRef) -> Option<serde_json::Value> {
+    let (text, mut pos) = vm.fw.org_json.tokens.get(&tok).cloned()?;
     let chars: Vec<char> = text.chars().collect();
     while pos < chars.len() && chars[pos].is_whitespace() {
         pos += 1;
     }
     let rest: String = chars[pos..].iter().collect();
-    let mut stream = serde_json::Deserializer::from_str(&rest).into_iter::<serde_json::Value>();
-    let val = stream.next().and_then(|r| r.ok());
-    if let Some(v) = val {
-        let used = stream.byte_offset();
-        // Byte offset → char offset.
-        let consumed = rest
-            .char_indices()
-            .take_while(|(i, _)| *i < used)
-            .count()
-            .max(1);
-        vm.fw.org_json.tokens.insert(tok, (text, pos + consumed));
-        Ok(Some(v))
-    } else {
-        Ok(None)
-    }
+    let de = serde_json::Deserializer::from_str(&rest);
+    let mut stream = de.into_iter::<serde_json::Value>();
+    let val = stream.next().and_then(|r| r.ok())?;
+    let used = stream.byte_offset();
+    // Byte offset → char offset.
+    let consumed = rest
+        .char_indices()
+        .take_while(|(i, _)| *i < used)
+        .count()
+        .max(1);
+    vm.fw.org_json.tokens.insert(tok, (text, pos + consumed));
+    Some(val)
 }
 
 fn tokener_instance(
@@ -1175,7 +1171,7 @@ fn tokener_instance(
             vm.fw.org_json.tokens.insert(recv, (text.clone(), pos));
             jstr(vm, out)?
         }
-        "nextValue" => match tokener_next_json(vm, recv)? {
+        "nextValue" => match tokener_next_json(vm, recv) {
             Some(v) => to_value(vm, &v)?,
             None => Value::Null,
         },

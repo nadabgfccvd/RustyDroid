@@ -1071,7 +1071,7 @@ pub(crate) fn static_intrinsic(
         (MESSAGE_DIGEST, "isEqual") => {
             let a = args.first().map(|v| bytes_of(vm, v)).unwrap_or_default();
             let b = args.get(1).map(|v| bytes_of(vm, v)).unwrap_or_default();
-            Value::Int(ct_eq(&a, &b) as i32)
+            Value::Int(i32::from(ct_eq(&a, &b)))
         }
         _ => return Ok(None),
     }))
@@ -1845,9 +1845,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(geti(&vm, bb, "bb_pos", -1), 4);
-        let digest = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", md, &[])
-            .unwrap()
-            .unwrap();
+        let res = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", md, &[]);
+        let digest = res.unwrap().unwrap();
         assert_eq!(bytes_of(&vm, &digest), sha256(b"abc"));
 
         // Invalid (off, len) must throw instead of silently hashing 0 bytes.

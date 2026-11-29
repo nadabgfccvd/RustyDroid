@@ -1779,7 +1779,7 @@ mod data_input_stream_tests {
             cur,
             RState {
                 source: Source::Text,
-                chars: vec!['x' as u16],
+                chars: vec![u16::from(b'x')],
                 pos: 0,
                 mark: 0,
                 loaded: true,

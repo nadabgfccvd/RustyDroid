@@ -1956,18 +1956,15 @@ mod tests {
     }
 
     fn cb_call(vm: &mut Engine, cb: ObjRef, name: &str, sig: &str, args: &[Value]) -> Value {
-        instance_intrinsic(vm, CHAR_BUFFER, name, sig, cb, args)
-            .unwrap()
-            .unwrap()
+        let opt = instance_intrinsic(vm, CHAR_BUFFER, name, sig, cb, args).unwrap();
+        opt.unwrap()
     }
 
     fn cb_wrap(vm: &mut Engine, s: &str) -> ObjRef {
         let src = jstr(vm, s).unwrap();
         let sig = "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;";
-        let wrapped = static_intrinsic(vm, CHAR_BUFFER, "wrap", sig, &[src])
-            .unwrap()
-            .unwrap();
-        let Value::Obj(cb) = wrapped else {
+        let opt = static_intrinsic(vm, CHAR_BUFFER, "wrap", sig, &[src]).unwrap();
+        let Value::Obj(cb) = opt.unwrap() else {
             panic!("expected CharBuffer");
         };
         cb
