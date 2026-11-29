@@ -36,7 +36,14 @@ class FakeResp:
 # 1. Transient 503 succeeds on retry and caches the result.
 mr.CACHE.clear()
 calls = []
-def fake_retry(url, timeout=120):
+def req_url(req):
+    if isinstance(req, urllib.request.Request):
+        assert req.get_header("User-agent") == mr.USER_AGENT
+        return req.full_url
+    return req
+
+def fake_retry(req, timeout=120):
+    url = req_url(req)
     calls.append(url)
     if url.startswith("https://repo-a/"):
         raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO())
@@ -53,7 +60,8 @@ assert "org/example/foo/1.0/foo-1.0.pom" in mr.CACHE
 # 2. Persistent transient failure (503) is NOT permanently negative-cached.
 mr.CACHE.clear()
 sleeps.clear()
-def fake_always_503(url, timeout=120):
+def fake_always_503(req, timeout=120):
+    url = req_url(req)
     raise urllib.error.HTTPError(url, 503, "Unavailable", {}, io.BytesIO())
 
 urllib.request.urlopen = fake_always_503
@@ -63,7 +71,8 @@ assert "org/example/bar/1.0/bar-1.0.pom" not in mr.CACHE, "transient failure mus
 # 3. Definitive 404 across all repos IS negative-cached without retry sleeps.
 mr.CACHE.clear()
 sleeps.clear()
-def fake_404(url, timeout=120):
+def fake_404(req, timeout=120):
+    url = req_url(req)
     raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO())
 
 urllib.request.urlopen = fake_404
