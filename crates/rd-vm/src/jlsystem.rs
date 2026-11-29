@@ -121,6 +121,28 @@ fn arraycopy(
         return Ok(());
     }
     let chunk: Vec<Value> = vm.heap.as_array_elems(s)?.0[sp as usize..(sp + len) as usize].to_vec();
+    if !s_prim && !d_prim && sd != dd {
+        let dst_elem = &dd[1..];
+        if dst_elem != "Ljava/lang/Object;" {
+            let mut bad: Option<(usize, String)> = None;
+            for (i, item) in chunk.iter().enumerate() {
+                if let Value::Obj(r) = item {
+                    let cls = vm.heap.class_of(*r)?;
+                    if !vm.cp.is_subtype(cls, dst_elem) {
+                        bad = Some((i, cls.to_string()));
+                        break;
+                    }
+                }
+            }
+            if let Some((i, cls)) = bad {
+                if i > 0 {
+                    let out = vm.heap.array_elems_mut(d)?;
+                    out[dp as usize..dp as usize + i].clone_from_slice(&chunk[..i]);
+                }
+                return Err(exc(ASE, format!("cannot store {cls} into {dd}")));
+            }
+        }
+    }
     let out = vm.heap.array_elems_mut(d)?;
     out[dp as usize..(dp + len) as usize].clone_from_slice(&chunk);
     Ok(())
@@ -258,5 +280,45 @@ pub(crate) fn class_loader_intrinsic(
         ) => class_for_name(vm, "(Ljava/lang/String;)Ljava/lang/Class;", &args[..1]),
         ("getParent", _) => Ok(Some(Value::Null)),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::ElemKind;
+    use crate::VmConfig;
+
+    #[test]
+    fn arraycopy_enforces_reference_element_assignability() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let src = vm
+            .heap
+            .alloc_array_zeroed(ElemKind::Obj, 3, "[Ljava/lang/Object;")
+            .unwrap();
+        let dst = vm
+            .heap
+            .alloc_array_zeroed(ElemKind::Obj, 3, "[Ljava/lang/String;")
+            .unwrap();
+        let s0 = vm.heap.alloc_string("ok".to_string()).unwrap();
+        let bad = crate::boxes::box_value(&mut vm, "Ljava/lang/Integer;", Value::Int(7)).unwrap();
+        {
+            let elems = vm.heap.array_elems_mut(src).unwrap();
+            elems[0] = Value::Obj(s0);
+            elems[1] = Value::Null;
+            elems[2] = Value::Obj(bad);
+        }
+
+        // Copying [0..2] (String + null) into String[] succeeds.
+        arraycopy(&mut vm, &Value::Obj(src), 0, &Value::Obj(dst), 0, 2).unwrap();
+        assert_eq!(vm.heap.as_array_elems(dst).unwrap().0[0], Value::Obj(s0));
+        assert_eq!(vm.heap.as_array_elems(dst).unwrap().0[1], Value::Null);
+
+        // Copying [0..3] throws ArrayStoreException on the Integer element.
+        let res = arraycopy(&mut vm, &Value::Obj(src), 0, &Value::Obj(dst), 0, 3);
+        assert!(matches!(
+            res,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/lang/ArrayStoreException;"
+        ));
     }
 }
