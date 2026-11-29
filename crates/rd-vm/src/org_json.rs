@@ -264,14 +264,18 @@ fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serd
                 }
                 Some("Ljava/lang/Float;") => {
                     if let Ok(Value::Float(f)) = vm.heap.get_field(*r, "value") {
-                        let num = serde_json::Number::from_f64(f64::from(f));
-                        return num.map_or(serde_json::Value::Null, serde_json::Value::Number);
+                        if let Some(n) = serde_json::Number::from_f64(f64::from(f)) {
+                            return serde_json::Value::Number(n);
+                        }
+                        return serde_json::Value::Null;
                     }
                 }
                 Some("Ljava/lang/Double;") => {
                     if let Ok(Value::Double(d)) = vm.heap.get_field(*r, "value") {
-                        let num = serde_json::Number::from_f64(d);
-                        return num.map_or(serde_json::Value::Null, serde_json::Value::Number);
+                        if let Some(n) = serde_json::Number::from_f64(d) {
+                            return serde_json::Value::Number(n);
+                        }
+                        return serde_json::Value::Null;
                     }
                 }
                 Some("Ljava/lang/Character;") => {

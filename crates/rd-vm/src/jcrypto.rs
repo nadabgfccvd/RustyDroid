@@ -1154,10 +1154,7 @@ fn sig_bytes(vm: &mut Engine, args: &[Value], sig: &str) -> Result<Option<Vec<u8
             let lim_clamped = lim.min(all.len().saturating_sub(base));
             let start = base.saturating_add(pos).min(all.len());
             let end = base.saturating_add(lim_clamped).min(all.len());
-            let mut out = Vec::new();
-            if start <= end {
-                out = all[start..end].to_vec();
-            }
+            let out = all.get(start..end).unwrap_or(&[]).to_vec();
             put(vm, o, "bb_pos", Value::Int(lim_clamped as i32))?;
             return Ok(Some(out));
         }
@@ -1897,8 +1894,8 @@ mod tests {
         ));
 
         // AES/CTR 128-bit counter must carry from byte 12 into byte 11.
-        let ctr = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
-        let next = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        let ctr = 0x0000_0000_FFFF_FFFFu128.to_be_bytes();
+        let next = 0x0000_0001_0000_0000u128.to_be_bytes();
         assert_eq!(inc128(ctr), next);
         assert!(ct_eq(b"same", b"same"));
         assert!(!ct_eq(b"same", b"diff"));
