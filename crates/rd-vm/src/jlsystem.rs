@@ -122,7 +122,7 @@ fn arraycopy(
     }
     let chunk: Vec<Value> = vm.heap.as_array_elems(s)?.0[sp as usize..(sp + len) as usize].to_vec();
     if !s_prim && !d_prim && sd != dd && dd != "[Ljava/lang/Object;" {
-        let dst_elem = dd.strip_prefix('[').unwrap_or(dd);
+        let dst_elem = dd.strip_prefix('[').unwrap_or(&dd);
         let mut bad: Option<(usize, String)> = None;
         for (i, item) in chunk.iter().enumerate() {
             if let Value::Obj(r) = item {
@@ -284,19 +284,17 @@ pub(crate) fn class_loader_intrinsic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap::ElemKind;
-    use crate::VmConfig;
 
     #[test]
     fn arraycopy_enforces_reference_element_assignability() {
-        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let mut vm = Engine::new(Vec::new(), crate::VmConfig::default());
         let src = vm
             .heap
-            .alloc_array_zeroed(ElemKind::Obj, 3, "[Ljava/lang/Object;")
+            .alloc_array_zeroed(crate::heap::ElemKind::Obj, 3, "[Ljava/lang/Object;")
             .unwrap();
         let dst = vm
             .heap
-            .alloc_array_zeroed(ElemKind::Obj, 3, "[Ljava/lang/String;")
+            .alloc_array_zeroed(crate::heap::ElemKind::Obj, 3, "[Ljava/lang/String;")
             .unwrap();
         let s0 = vm.heap.alloc_string("ok".to_string()).unwrap();
         let bad = crate::boxes::box_value(&mut vm, "Ljava/lang/Integer;", Value::Int(7)).unwrap();

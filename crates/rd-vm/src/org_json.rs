@@ -294,11 +294,10 @@ fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serd
                     Some(crate::framework::HostObj::Map { entries }) => {
                         let mut map = serde_json::Map::new();
                         for (k, val) in entries {
-                            let Value::Obj(ko) = k else {
-                                continue;
-                            };
-                            let key = vm.heap.as_str(*ko).unwrap_or_default().to_string();
-                            map.insert(key, from_value_depth(vm, val, false, depth + 1));
+                            if let Value::Obj(ko) = k {
+                                let key = vm.heap.as_str(*ko).unwrap_or_default().to_string();
+                                map.insert(key, from_value_depth(vm, val, false, depth + 1));
+                            }
                         }
                         return serde_json::Value::Object(map);
                     }
