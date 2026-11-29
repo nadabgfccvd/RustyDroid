@@ -1958,7 +1958,7 @@ mod tests {
     fn char_buffer_char_sequence_marks_hash_compare_and_readonly() {
         let mut vm = Engine::new(Vec::new(), VmConfig::default());
         let src = jstr(&mut vm, "abcdef").unwrap();
-        let Value::Obj(cb) = static_intrinsic(
+        let wrapped = static_intrinsic(
             &mut vm,
             CHAR_BUFFER,
             "wrap",
@@ -1966,30 +1966,28 @@ mod tests {
             &[src],
         )
         .unwrap()
-        .unwrap() else {
+        .unwrap();
+        let Value::Obj(cb) = wrapped else {
             panic!("expected CharBuffer");
         };
-        assert_eq!(
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "isReadOnly", "()Z", cb, &[])
-                .unwrap()
-                .unwrap(),
-            Value::Int(1)
-        );
-        assert_eq!(
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "hasArray", "()Z", cb, &[])
-                .unwrap()
-                .unwrap(),
-            Value::Int(0)
+        let ro = instance_intrinsic(&mut vm, CHAR_BUFFER, "isReadOnly", "()Z", cb, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ro, Value::Int(1));
+        let ha = instance_intrinsic(&mut vm, CHAR_BUFFER, "hasArray", "()Z", cb, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ha, Value::Int(0));
+        let put_res = instance_intrinsic(
+            &mut vm,
+            CHAR_BUFFER,
+            "put",
+            "(C)Ljava/nio/CharBuffer;",
+            cb,
+            &[Value::Int('z' as i32)],
         );
         assert!(matches!(
-            instance_intrinsic(
-                &mut vm,
-                CHAR_BUFFER,
-                "put",
-                "(C)Ljava/nio/CharBuffer;",
-                cb,
-                &[Value::Int('z' as i32)],
-            ),
+            put_res,
             Err(VmExit::Exception(t)) if t.class == "Ljava/nio/ReadOnlyBufferException;"
         ));
 
@@ -2012,25 +2010,22 @@ mod tests {
             &[Value::Int(5)],
         )
         .unwrap();
-        assert_eq!(
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "length", "()I", cb, &[])
-                .unwrap()
-                .unwrap(),
-            Value::Int(3)
-        );
-        assert_eq!(
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(0)])
-                .unwrap()
-                .unwrap(),
-            Value::Int('c' as i32)
-        );
+        let len = instance_intrinsic(&mut vm, CHAR_BUFFER, "length", "()I", cb, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(len, Value::Int(3));
+        let c0 = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(0)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(c0, Value::Int('c' as i32));
+        let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(3)]);
         assert!(matches!(
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(3)]),
+            oob,
             Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IndexOutOfBoundsException;"
         ));
 
         // subSequence(1, 3) returns a CharBuffer viewing "de".
-        let Value::Obj(sub) = instance_intrinsic(
+        let sub_val = instance_intrinsic(
             &mut vm,
             CHAR_BUFFER,
             "subSequence",
@@ -2039,22 +2034,29 @@ mod tests {
             &[Value::Int(1), Value::Int(3)],
         )
         .unwrap()
-        .unwrap() else {
+        .unwrap();
+        let Value::Obj(sub) = sub_val else {
             panic!("subSequence must return CharBuffer");
         };
         assert_eq!(vm.heap.class_of(sub).unwrap(), CHAR_BUFFER);
-        let Value::Obj(sub_str) =
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "toString", "()Ljava/lang/String;", sub, &[])
-                .unwrap()
-                .unwrap()
-        else {
+        let sub_str_val = instance_intrinsic(
+            &mut vm,
+            CHAR_BUFFER,
+            "toString",
+            "()Ljava/lang/String;",
+            sub,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        let Value::Obj(sub_str) = sub_str_val else {
             panic!("expected String");
         };
         assert_eq!(vm.heap.as_str(sub_str).unwrap(), "de");
 
         // equals/hashCode/compareTo agree across different backing layouts.
         let de_s = jstr(&mut vm, "de").unwrap();
-        let Value::Obj(de_cb) = static_intrinsic(
+        let de_val = static_intrinsic(
             &mut vm,
             CHAR_BUFFER,
             "wrap",
@@ -2062,22 +2064,21 @@ mod tests {
             &[de_s],
         )
         .unwrap()
-        .unwrap() else {
+        .unwrap();
+        let Value::Obj(de_cb) = de_val else {
             panic!("expected CharBuffer");
         };
-        assert_eq!(
-            instance_intrinsic(
-                &mut vm,
-                CHAR_BUFFER,
-                "equals",
-                "(Ljava/lang/Object;)Z",
-                sub,
-                &[Value::Obj(de_cb)],
-            )
-            .unwrap()
-            .unwrap(),
-            Value::Int(1)
-        );
+        let eq = instance_intrinsic(
+            &mut vm,
+            CHAR_BUFFER,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            sub,
+            &[Value::Obj(de_cb)],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(eq, Value::Int(1));
         let h1 = instance_intrinsic(&mut vm, CHAR_BUFFER, "hashCode", "()I", sub, &[])
             .unwrap()
             .unwrap();
@@ -2108,8 +2109,10 @@ mod tests {
             &[Value::Int(1)],
         )
         .unwrap();
+        let reset_res =
+            instance_intrinsic(&mut vm, CHAR_BUFFER, "reset", "()Ljava/nio/Buffer;", cb, &[]);
         assert!(matches!(
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "reset", "()Ljava/nio/Buffer;", cb, &[]),
+            reset_res,
             Err(VmExit::Exception(t)) if t.class == "Ljava/nio/InvalidMarkException;"
         ));
     }

@@ -1121,12 +1121,13 @@ fn sig_bytes(vm: &mut Engine, args: &[Value], sig: &str) -> Result<Option<Vec<u8
             ));
         }
         let all = bytes_of(vm, first);
+        let cap = all.len();
         let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
         let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
         let slice = checked_byte_slice(&all, off, len).ok_or_else(|| {
             exc(
                 "Ljava/lang/IllegalArgumentException;",
-                format!("offset/length out of bounds (off={off}, len={len}, cap={})", all.len()),
+                format!("offset/length out of bounds (off={off}, len={len}, cap={cap})"),
             )
         })?;
         return Ok(Some(slice));
@@ -1206,7 +1207,8 @@ pub(crate) fn instance_intrinsic(
                 }
                 let n = raw as usize;
                 if n > MAX_SEED_BYTES {
-                    return Err(crate::err::oom_throwable(
+                    return Err(exc(
+                        "Ljava/lang/OutOfMemoryError;",
                         "SecureRandom.generateSeed exceeds maximum seed size",
                     ));
                 }
@@ -1871,35 +1873,34 @@ mod tests {
             .heap
             .alloc_instance(SECURE_RANDOM.to_string(), Vec::new())
             .unwrap();
+        let neg = instance_intrinsic(
+            &mut vm,
+            SECURE_RANDOM,
+            "generateSeed",
+            "(I)[B",
+            sr,
+            &[Value::Int(-1)],
+        );
         assert!(matches!(
-            instance_intrinsic(
-                &mut vm,
-                SECURE_RANDOM,
-                "generateSeed",
-                "(I)[B",
-                sr,
-                &[Value::Int(-1)],
-            ),
+            neg,
             Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IllegalArgumentException;"
         ));
+        let huge = instance_intrinsic(
+            &mut vm,
+            SECURE_RANDOM,
+            "generateSeed",
+            "(I)[B",
+            sr,
+            &[Value::Int((MAX_SEED_BYTES + 1) as i32)],
+        );
         assert!(matches!(
-            instance_intrinsic(
-                &mut vm,
-                SECURE_RANDOM,
-                "generateSeed",
-                "(I)[B",
-                sr,
-                &[Value::Int((MAX_SEED_BYTES + 1) as i32)],
-            ),
+            huge,
             Err(VmExit::Exception(t)) if t.class == "Ljava/lang/OutOfMemoryError;"
         ));
 
         // AES/CTR 128-bit counter must carry from byte 12 into byte 11.
         let ctr = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
-        assert_eq!(
-            inc128(ctr),
-            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
-        );
+        assert_eq!(inc128(ctr), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
         assert!(ct_eq(b"same", b"same"));
         assert!(!ct_eq(b"same", b"diff"));
         assert!(!ct_eq(b"same", b"sam"));

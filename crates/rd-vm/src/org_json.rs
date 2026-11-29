@@ -429,12 +429,11 @@ fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<V
         }
         "wrap" => {
             let inner = args.first().cloned().unwrap_or(Value::Null);
-            match &inner {
+            match inner {
                 Value::Null => null_value(vm)?,
                 Value::Obj(r) => {
-                    let cls = vm.heap.class_of(*r).ok();
-                    if matches!(
-                        cls,
+                    let keep = matches!(
+                        vm.heap.class_of(r).ok(),
                         Some(
                             JSON_OBJECT
                                 | JSON_ARRAY
@@ -449,17 +448,18 @@ fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<V
                                 | "Ljava/lang/Float;"
                                 | "Ljava/lang/Double;"
                         )
-                    ) {
-                        inner
+                    );
+                    if keep {
+                        Value::Obj(r)
                     } else {
-                        match from_value(vm, &inner, false) {
+                        match from_value(vm, &Value::Obj(r), false) {
                             v @ serde_json::Value::Object(_) => new_object(vm, v)?,
                             v @ serde_json::Value::Array(_) => new_array(vm, v)?,
                             other => to_value(vm, &other)?,
                         }
                     }
                 }
-                _ => to_value(vm, &from_value(vm, &inner, false))?,
+                other => to_value(vm, &from_value(vm, &other, false))?,
             }
         }
         _ => return Ok(None),
@@ -515,7 +515,7 @@ fn object_instance(
             };
             match tokener_next_json(vm, *tok)? {
                 Some(obj @ serde_json::Value::Object(_)) => obj,
-                _ => return Err(exc("Value from JSONTokener cannot be converted to JSONObject")),
+                _ => return Err(exc("Value from JSONTokener is not a JSONObject")),
             }
         } else {
             match args.first() {
@@ -843,7 +843,7 @@ fn array_instance(
             };
             match tokener_next_json(vm, *tok)? {
                 Some(arr @ serde_json::Value::Array(_)) => arr,
-                _ => return Err(exc("Value from JSONTokener cannot be converted to JSONArray")),
+                _ => return Err(exc("Value from JSONTokener is not a JSONArray")),
             }
         } else {
             match args.first() {
@@ -1253,16 +1253,14 @@ mod tests {
             &[k_count.clone(), Value::Int(0)],
         )
         .unwrap();
-        assert_eq!(
-            vm.invoke_instance(obj, "has", "(Ljava/lang/String;)Z", &[k_count.clone()])
-                .unwrap(),
-            Value::Int(1)
-        );
-        assert_eq!(
-            vm.invoke_instance(obj, "getInt", "(Ljava/lang/String;)I", &[k_count.clone()])
-                .unwrap(),
-            Value::Int(0)
-        );
+        let has_count = vm
+            .invoke_instance(obj, "has", "(Ljava/lang/String;)Z", &[k_count.clone()])
+            .unwrap();
+        assert_eq!(has_count, Value::Int(1));
+        let got_count = vm
+            .invoke_instance(obj, "getInt", "(Ljava/lang/String;)I", &[k_count])
+            .unwrap();
+        assert_eq!(got_count, Value::Int(0));
 
         let k_flag = str_val(&mut vm, "flag");
         vm.invoke_instance(
@@ -1272,16 +1270,10 @@ mod tests {
             &[k_flag.clone(), Value::Int(0)],
         )
         .unwrap();
-        assert_eq!(
-            vm.invoke_instance(
-                obj,
-                "getBoolean",
-                "(Ljava/lang/String;)Z",
-                &[k_flag.clone()]
-            )
-            .unwrap(),
-            Value::Int(0)
-        );
+        let got_flag = vm
+            .invoke_instance(obj, "getBoolean", "(Ljava/lang/String;)Z", &[k_flag])
+            .unwrap();
+        assert_eq!(got_flag, Value::Int(0));
 
         let null_sentinel = null_value(&mut vm).unwrap();
         assert_eq!(
@@ -1296,16 +1288,14 @@ mod tests {
             &[k_null.clone(), null_sentinel],
         )
         .unwrap();
-        assert_eq!(
-            vm.invoke_instance(obj, "has", "(Ljava/lang/String;)Z", &[k_null.clone()])
-                .unwrap(),
-            Value::Int(1)
-        );
-        assert_eq!(
-            vm.invoke_instance(obj, "isNull", "(Ljava/lang/String;)Z", &[k_null.clone()])
-                .unwrap(),
-            Value::Int(1)
-        );
+        let has_null = vm
+            .invoke_instance(obj, "has", "(Ljava/lang/String;)Z", &[k_null.clone()])
+            .unwrap();
+        assert_eq!(has_null, Value::Int(1));
+        let is_null = vm
+            .invoke_instance(obj, "isNull", "(Ljava/lang/String;)Z", &[k_null.clone()])
+            .unwrap();
+        assert_eq!(is_null, Value::Int(1));
 
         // Java null removes the key.
         vm.invoke_instance(
@@ -1315,17 +1305,15 @@ mod tests {
             &[k_null.clone(), Value::Null],
         )
         .unwrap();
-        assert_eq!(
-            vm.invoke_instance(obj, "has", "(Ljava/lang/String;)Z", &[k_null])
-                .unwrap(),
-            Value::Int(0)
-        );
+        let has_after = vm
+            .invoke_instance(obj, "has", "(Ljava/lang/String;)Z", &[k_null])
+            .unwrap();
+        assert_eq!(has_after, Value::Int(0));
 
-        let serialized = as_rust_str(
-            &vm,
-            vm.invoke_instance(obj, "toString", "()Ljava/lang/String;", &[])
-                .unwrap(),
-        );
+        let raw_json = vm
+            .invoke_instance(obj, "toString", "()Ljava/lang/String;", &[])
+            .unwrap();
+        let serialized = as_rust_str(&vm, raw_json);
         assert!(serialized.contains("\"count\":0"), "got {serialized}");
         assert!(serialized.contains("\"flag\":false"), "got {serialized}");
     }
@@ -1337,50 +1325,45 @@ mod tests {
         vm.invoke_instance(arr, "<init>", "()V", &[]).unwrap();
         vm.invoke_instance(arr, "put", "(I)Lorg/json/JSONArray;", &[Value::Int(0)])
             .unwrap();
-        assert_eq!(
-            vm.invoke_instance(arr, "isNull", "(I)Z", &[Value::Int(0)])
-                .unwrap(),
-            Value::Int(0)
-        );
-        assert_eq!(
-            vm.invoke_instance(arr, "getInt", "(I)I", &[Value::Int(0)])
-                .unwrap(),
-            Value::Int(0)
-        );
-        assert_eq!(
-            as_rust_str(
-                &vm,
-                vm.invoke_instance(arr, "toString", "()Ljava/lang/String;", &[])
-                    .unwrap()
-            ),
-            "[0]"
-        );
+        let is_null = vm
+            .invoke_instance(arr, "isNull", "(I)Z", &[Value::Int(0)])
+            .unwrap();
+        assert_eq!(is_null, Value::Int(0));
+        let got_zero = vm
+            .invoke_instance(arr, "getInt", "(I)I", &[Value::Int(0)])
+            .unwrap();
+        assert_eq!(got_zero, Value::Int(0));
+        let arr_str = vm
+            .invoke_instance(arr, "toString", "()Ljava/lang/String;", &[])
+            .unwrap();
+        assert_eq!(as_rust_str(&vm, arr_str), "[0]");
 
         // Negative index on optInt must return fallback, not index 0.
-        assert_eq!(
-            vm.invoke_instance(arr, "optInt", "(II)I", &[Value::Int(-1), Value::Int(9)])
-                .unwrap(),
-            Value::Int(9)
-        );
+        let opt_neg = vm
+            .invoke_instance(arr, "optInt", "(II)I", &[Value::Int(-1), Value::Int(9)])
+            .unwrap();
+        assert_eq!(opt_neg, Value::Int(9));
 
         // Negative and huge sparse indices must fail cleanly with JSONException.
         let elem = str_val(&mut vm, "x");
+        let neg_put = vm.invoke_instance(
+            arr,
+            "put",
+            "(ILjava/lang/Object;)Lorg/json/JSONArray;",
+            &[Value::Int(-1), elem.clone()],
+        );
         assert!(matches!(
-            vm.invoke_instance(
-                arr,
-                "put",
-                "(ILjava/lang/Object;)Lorg/json/JSONArray;",
-                &[Value::Int(-1), elem.clone()]
-            ),
+            neg_put,
             Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION
         ));
+        let huge_put = vm.invoke_instance(
+            arr,
+            "put",
+            "(ILjava/lang/Object;)Lorg/json/JSONArray;",
+            &[Value::Int((MAX_JSON_ARRAY_INDEX + 1) as i32), elem],
+        );
         assert!(matches!(
-            vm.invoke_instance(
-                arr,
-                "put",
-                "(ILjava/lang/Object;)Lorg/json/JSONArray;",
-                &[Value::Int((MAX_JSON_ARRAY_INDEX + 1) as i32), elem]
-            ),
+            huge_put,
             Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION
         ));
 
@@ -1388,8 +1371,9 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(500), "]".repeat(500));
         let deep_arr = alloc_obj(&mut vm, JSON_ARRAY);
         let deep_s = str_val(&mut vm, &deep);
+        let deep_res = vm.invoke_instance(deep_arr, "<init>", "(Ljava/lang/String;)V", &[deep_s]);
         assert!(matches!(
-            vm.invoke_instance(deep_arr, "<init>", "(Ljava/lang/String;)V", &[deep_s]),
+            deep_res,
             Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION
         ));
     }
@@ -1401,31 +1385,26 @@ mod tests {
         let src = str_val(&mut vm, "{\"a\":\"ok\",\"n\":0}");
         vm.invoke_instance(tok, "<init>", "(Ljava/lang/String;)V", &[src])
             .unwrap();
-        let Value::Obj(parsed) = vm
+        let next = vm
             .invoke_instance(tok, "nextValue", "()Ljava/lang/Object;", &[])
-            .unwrap()
-        else {
+            .unwrap();
+        let Value::Obj(parsed) = next else {
             panic!("expected JSONObject from JSONTokener.nextValue");
         };
         let ka = str_val(&mut vm, "a");
         let kn = str_val(&mut vm, "n");
-        assert_eq!(
-            as_rust_str(
-                &vm,
-                vm.invoke_instance(
-                    parsed,
-                    "getString",
-                    "(Ljava/lang/String;)Ljava/lang/String;",
-                    &[ka],
-                )
-                .unwrap()
-            ),
-            "ok"
-        );
-        assert_eq!(
-            vm.invoke_instance(parsed, "getInt", "(Ljava/lang/String;)I", &[kn])
-                .unwrap(),
-            Value::Int(0)
-        );
+        let got_a = vm
+            .invoke_instance(
+                parsed,
+                "getString",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[ka],
+            )
+            .unwrap();
+        assert_eq!(as_rust_str(&vm, got_a), "ok");
+        let got_n = vm
+            .invoke_instance(parsed, "getInt", "(Ljava/lang/String;)I", &[kn])
+            .unwrap();
+        assert_eq!(got_n, Value::Int(0));
     }
 }
