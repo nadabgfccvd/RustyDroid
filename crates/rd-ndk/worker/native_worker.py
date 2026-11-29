@@ -182,9 +182,13 @@ def main():
                 uc.mem_map(TRAPS, 0x11000, UC_PROT_READ | UC_PROT_EXEC)
                 uc.mem_map(TLS, TLS_SIZE, UC_PROT_READ | UC_PROT_WRITE)
                 tp = TLS + TLS_SIZE // 2
-                # bionic stack-protector canary lives in TLS slot 5 (fs:0x28 / tp+0x28).
-                uc.mem_write(tp, tp.to_bytes(8, 'little'))
-                uc.mem_write(tp + 0x28, (0x5244444e4b4d3921).to_bytes(8, 'little'))
+                # bionic stack-protector canary lives in TLS slot 5 (LP64: tp+0x28, LP32 ARM: tp+0x14).
+                if abi == 'armeabi-v7a':
+                    uc.mem_write(tp, (tp & 0xffffffff).to_bytes(4, 'little'))
+                    uc.mem_write(tp + 0x14, (0x4b4d3921).to_bytes(4, 'little'))
+                else:
+                    uc.mem_write(tp, tp.to_bytes(8, 'little'))
+                    uc.mem_write(tp + 0x28, (0x5244444e4b4d3921).to_bytes(8, 'little'))
                 if abi == 'x86_64':
                     uc.reg_write(UC_X86_REG_FS_BASE, tp)
                 elif abi == 'arm64-v8a':

@@ -71,8 +71,21 @@ pub(crate) struct LongParse {
     pub overflow: bool,
 }
 
+/// Resultado de `strtoul` / `strtoull` sobre bytes (sem terminador).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UlongParse {
+    pub value: u64,
+    pub end: usize,
+    pub overflow: bool,
+}
+
 /// `strtol` no locale C. `base` 0 (detecta `0x`/`0`) ou 2..=36.
+#[cfg(test)]
 pub(crate) fn parse_long(s: &[u8], base: i32) -> LongParse {
+    parse_signed(s, base, false)
+}
+
+pub(crate) fn parse_signed(s: &[u8], base: i32, bits32: bool) -> LongParse {
     let mut i = 0;
     while i < s.len() && is_c_space(s[i]) {
         i += 1;
@@ -100,10 +113,11 @@ pub(crate) fn parse_long(s: &[u8], base: i32) -> LongParse {
     let digit_start = i;
     let mut acc: u128 = 0;
     let mut overflow = false;
-    let limit: u128 = if neg {
-        i64::MIN.unsigned_abs() as u128
-    } else {
-        i64::MAX as u128
+    let limit: u128 = match (bits32, neg) {
+        (true, true) => i32::MIN.unsigned_abs() as u128,
+        (true, false) => i32::MAX as u128,
+        (false, true) => i64::MIN.unsigned_abs() as u128,
+        (false, false) => i64::MAX as u128,
     };
     while i < s.len() {
         let Some(d) = (s[i] as char).to_digit(36) else {
@@ -128,10 +142,11 @@ pub(crate) fn parse_long(s: &[u8], base: i32) -> LongParse {
         };
     }
     let value = if overflow {
-        if neg {
-            i64::MIN
-        } else {
-            i64::MAX
+        match (bits32, neg) {
+            (true, true) => i64::from(i32::MIN),
+            (true, false) => i64::from(i32::MAX),
+            (false, true) => i64::MIN,
+            (false, false) => i64::MAX,
         }
     } else if neg {
         (-(acc as i128)) as i64
@@ -139,6 +154,78 @@ pub(crate) fn parse_long(s: &[u8], base: i32) -> LongParse {
         acc as i64
     };
     LongParse {
+        value,
+        end: i,
+        overflow,
+    }
+}
+
+/// `strtoul` / `strtoull` no locale C (C99 7.22.1.4).
+pub(crate) fn parse_unsigned(s: &[u8], base: i32, bits32: bool) -> UlongParse {
+    let mut i = 0;
+    while i < s.len() && is_c_space(s[i]) {
+        i += 1;
+    }
+    let mut neg = false;
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        neg = s[i] == b'-';
+        i += 1;
+    }
+    let mut base = base as u32;
+    let has_hex_prefix =
+        |i: usize| s.len() >= i + 2 && s[i] == b'0' && (s[i + 1] == b'x' || s[i + 1] == b'X');
+    if (base == 0 || base == 16)
+        && has_hex_prefix(i)
+        && s.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+    {
+        base = 16;
+        i += 2;
+    }
+    if base == 0 {
+        base = if s.get(i) == Some(&b'0') { 8 } else { 10 };
+    }
+    let digit_start = i;
+    let mut acc: u128 = 0;
+    let mut overflow = false;
+    let limit: u128 = if bits32 {
+        u32::MAX as u128
+    } else {
+        u64::MAX as u128
+    };
+    while i < s.len() {
+        let Some(d) = (s[i] as char).to_digit(36) else {
+            break;
+        };
+        if d >= base {
+            break;
+        }
+        if !overflow {
+            acc = acc * base as u128 + d as u128;
+            if acc > limit {
+                overflow = true;
+            }
+        }
+        i += 1;
+    }
+    if i == digit_start {
+        return UlongParse {
+            value: 0,
+            end: 0,
+            overflow: false,
+        };
+    }
+    let value = if overflow {
+        limit as u64
+    } else if neg {
+        if bits32 {
+            u64::from((acc as u32).wrapping_neg())
+        } else {
+            (acc as u64).wrapping_neg()
+        }
+    } else {
+        acc as u64
+    };
+    UlongParse {
         value,
         end: i,
         overflow,
@@ -541,7 +628,8 @@ impl Runtime {
                     return Ok(int_ret(0));
                 }
                 let s = self.c_string(a[0])?;
-                let p = parse_long(&s, base);
+                let bits32 = name == "strtol" && self.abi == Abi::Arm;
+                let p = parse_signed(&s, base, bits32);
                 if p.overflow {
                     self.set_errno(ERANGE)?;
                 }
@@ -559,9 +647,17 @@ impl Runtime {
             "atof" => {
                 let s = self.c_string(a[0])?;
                 let (v, _) = parse_double_prefix(&s);
-                Some(Return {
-                    bits: 0,
-                    fp_bits: Some(v.to_bits()),
+                let bits = v.to_bits();
+                Some(match self.abi {
+                    // Android armeabi-v7a is softfp: doubles return in r0:r1.
+                    Abi::Arm => Return {
+                        bits,
+                        fp_bits: None,
+                    },
+                    _ => Return {
+                        bits: 0,
+                        fp_bits: Some(bits),
+                    },
                 })
             }
             "time" => {
@@ -961,20 +1057,28 @@ impl Runtime {
                 if a[1] != 0 {
                     self.write_word(a[1], a[0] + used as u64)?;
                 }
-                Some(Return {
-                    bits: 0,
-                    fp_bits: Some(v.to_bits()),
+                let bits = v.to_bits();
+                Some(match self.abi {
+                    Abi::Arm => Return {
+                        bits,
+                        fp_bits: None,
+                    },
+                    _ => Return {
+                        bits: 0,
+                        fp_bits: Some(bits),
+                    },
                 })
             }
             "strtoul" | "strtoull" => {
-                // Sem sinal: overflow satura em ULONG_MAX; "-x" já vem como complemento.
+                // Sem sinal: overflow satura em ULONG_MAX/ULLONG_MAX; "-x" vira complemento.
                 let base = a[2] as u32 as i32;
                 if base != 0 && !(2..=36).contains(&base) {
                     self.set_errno(EINVAL)?;
                     return Ok(int_ret(0));
                 }
                 let s = self.c_string(a[0])?;
-                let p = parse_long(&s, base);
+                let bits32 = name == "strtoul" && self.abi == Abi::Arm;
+                let p = parse_unsigned(&s, base, bits32);
                 if p.overflow {
                     self.set_errno(ERANGE)?;
                 }
@@ -986,9 +1090,8 @@ impl Runtime {
                     };
                     self.write_word(a[1], end)?;
                 }
-                let v = if p.overflow { u64::MAX } else { p.value as u64 };
                 Some(Return {
-                    bits: v,
+                    bits: p.value,
                     fp_bits: None,
                 })
             }
@@ -1664,5 +1767,64 @@ mod tests {
         assert_eq!(call(&mut rt, "sigaction", &[15, 0, sa]).bits, 0);
         assert_eq!(rt.read(sa, 16).unwrap(), vec![0u8; 16]);
         assert_eq!(rt.read(sa + 16, 4).unwrap(), vec![0x11, 0x22, 0x33, 0x44]);
+    }
+
+    #[test]
+    fn strtoul_handles_high_bit_u64_and_arm32_lp32_and_softfp_doubles() {
+        // 64-bit ABIs: values in [2^63, 2^64-1] must parse cleanly without ERANGE.
+        for abi in [Abi::X86_64, Abi::Arm64] {
+            let mut rt =
+                super::super::p0_242_255_tests::mock_runtime(abi).expect("64-bit mock runtime");
+            let s = cstr(&mut rt, b"0x8000000000000000");
+            assert_eq!(call(&mut rt, "strtoull", &[s, 0, 16]).bits, 1u64 << 63);
+            assert_eq!(rt.errno, 0, "valid high-bit u64 must not set ERANGE");
+            let s2 = cstr(&mut rt, b"18446744073709551615");
+            assert_eq!(call(&mut rt, "strtoul", &[s2, 0, 10]).bits, u64::MAX);
+            assert_eq!(rt.errno, 0, "u64::MAX must not set ERANGE");
+            // Overflowing u64 saturates to u64::MAX and sets ERANGE.
+            let s3 = cstr(&mut rt, b"18446744073709551616");
+            assert_eq!(call(&mut rt, "strtoull", &[s3, 0, 10]).bits, u64::MAX);
+            assert_ne!(rt.errno, 0);
+            let err = u32::from_le_bytes(rt.read(rt.errno, 4).unwrap().try_into().unwrap());
+            assert_eq!(err, ERANGE);
+
+            let fp = cstr(&mut rt, b"3.5");
+            let r_atof = call(&mut rt, "atof", &[fp]);
+            assert_eq!(r_atof.fp_bits, Some(3.5f64.to_bits()));
+            let r_strtod = call(&mut rt, "strtod", &[fp, 0]);
+            assert_eq!(r_strtod.fp_bits, Some(3.5f64.to_bits()));
+        }
+
+        // ARM32 (LP32 + softfp): atof/strtod return double bits in r0:r1 (`bits`, fp_bits=None),
+        // strtol/strtoul clamp to 32-bit long, while strtoll/strtoull stay 64-bit.
+        let mut rt =
+            super::super::p0_242_255_tests::mock_runtime(Abi::Arm).expect("arm mock runtime");
+        let fp = cstr(&mut rt, b"3.5");
+        let r_atof = call(&mut rt, "atof", &[fp]);
+        assert_eq!(r_atof.bits, 3.5f64.to_bits());
+        assert_eq!(r_atof.fp_bits, None);
+        let r_strtod = call(&mut rt, "strtod", &[fp, 0]);
+        assert_eq!(r_strtod.bits, 3.5f64.to_bits());
+        assert_eq!(r_strtod.fp_bits, None);
+
+        let big32 = cstr(&mut rt, b"5000000000");
+        assert_eq!(
+            call(&mut rt, "strtol", &[big32, 0, 10]).bits as i64,
+            i64::from(i32::MAX)
+        );
+        assert_eq!(
+            call(&mut rt, "strtoul", &[big32, 0, 10]).bits,
+            u64::from(u32::MAX)
+        );
+        assert_eq!(
+            call(&mut rt, "strtoull", &[big32, 0, 10]).bits,
+            5_000_000_000
+        );
+        let neg1 = cstr(&mut rt, b"-1");
+        assert_eq!(
+            call(&mut rt, "strtoul", &[neg1, 0, 10]).bits,
+            u64::from(u32::MAX)
+        );
+        assert_eq!(call(&mut rt, "strtoull", &[neg1, 0, 10]).bits, u64::MAX);
     }
 }

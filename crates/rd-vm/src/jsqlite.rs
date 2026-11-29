@@ -116,6 +116,7 @@ MAX_OPEN_DBS = 32
 DENIED_PRAGMAS = frozenset((
     "writable_schema",
     "max_page_count",
+    "page_size",
     "cache_size",
     "mmap_size",
     "temp_store_directory",
@@ -2087,6 +2088,31 @@ mod tests {
         assert_eq!(
             build_select(false, "t", None, None, None, None, None, None),
             "SELECT * FROM t"
+        );
+    }
+    #[test]
+    fn pragma_page_size_is_denied() {
+        let mut vm = Engine::new(Vec::new(), crate::VmConfig::default());
+        if !backend_ready(&mut vm) {
+            return;
+        }
+        let db = new_db(&mut vm, ":memory:page_size_test").unwrap();
+        let sql = Value::Obj(
+            crate::intrinsics::alloc_string(&mut vm, "PRAGMA page_size = 65536".to_string())
+                .unwrap(),
+        );
+        let res = instance_intrinsic(
+            &mut vm,
+            DB,
+            DB,
+            "execSQL",
+            "(Ljava/lang/String;)V",
+            db,
+            &[sql],
+        );
+        assert!(
+            matches!(res, Err(VmExit::Exception(_))),
+            "PRAGMA page_size must be denied to keep MAX_DB_PAGES memory bound intact, got {res:?}"
         );
     }
 }

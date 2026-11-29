@@ -15,11 +15,26 @@ use crate::value::Value;
 
 const UUID: &str = "Ljava/util/UUID;";
 
+const DEFAULT_UUID_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
 fn initial_seed() -> u64 {
     std::env::var("RD_UUID_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0x9E37_79B9_7F4A_7C15)
+        .filter(|&seed| seed != 0)
+        .unwrap_or(DEFAULT_UUID_SEED)
+}
+
+fn next_u64_state(state: &mut u64) -> u64 {
+    if *state == 0 {
+        *state = DEFAULT_UUID_SEED;
+    }
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
 }
 
 /// Estado do RNG de `UUID.randomUUID()` por engine (ADR 024, passo 3). Vive em
@@ -39,13 +54,7 @@ impl Default for Tables {
 }
 
 fn next_u64(vm: &mut Engine) -> u64 {
-    let r = &mut vm.fw.uuid.rng;
-    let mut x = *r;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *r = x;
-    x
+    next_u64_state(&mut vm.fw.uuid.rng)
 }
 
 fn bits(vm: &Engine, r: ObjRef) -> (i64, i64) {
@@ -316,5 +325,15 @@ mod tests {
             first,
             "RNG de UUID do engine novo herdou o estado do anterior"
         );
+    }
+
+    #[test]
+    fn zero_seed_cannot_lock_xorshift() {
+        let mut s = 0u64;
+        let first = next_u64_state(&mut s);
+        let second = next_u64_state(&mut s);
+        assert_ne!(first, 0);
+        assert_ne!(second, 0);
+        assert_ne!(first, second);
     }
 }

@@ -570,29 +570,35 @@ pub fn instance_intrinsic(
     };
     let whole = |u: i128, s: i32| -> i128 { whole_checked(u, s).unwrap_or(0) };
     let v = match (name, sig) {
-        ("add", _) | ("subtract", _) | ("multiply", _) | ("max", _) | ("min", _)
-            if args.len() == 1 =>
-        {
+        ("add", _) | ("subtract", _) if args.len() == 1 => {
             let o = num_of(vm, args.first())?;
             let (a, b, sc) = align((u, s), o)?;
-            let (ru, rs) = match name {
-                "add" => (a.checked_add(b).ok_or_else(overflow)?, sc),
-                "subtract" => (a.checked_sub(b).ok_or_else(overflow)?, sc),
-                "multiply" => (mul(u, o.0)?, s.checked_add(o.1).ok_or_else(overflow)?),
-                "max" => {
-                    if a >= b {
-                        (u, s)
-                    } else {
-                        o
-                    }
+            let ru = if name == "add" {
+                a.checked_add(b).ok_or_else(overflow)?
+            } else {
+                a.checked_sub(b).ok_or_else(overflow)?
+            };
+            new_num(vm, &class, ru, sc)?
+        }
+        ("multiply", _) if args.len() == 1 => {
+            let o = num_of(vm, args.first())?;
+            let ru = mul(u, o.0)?;
+            let rs = s.checked_add(o.1).ok_or_else(overflow)?;
+            new_num(vm, &class, ru, rs)?
+        }
+        ("max", _) | ("min", _) if args.len() == 1 => {
+            let o = num_of(vm, args.first())?;
+            let ord = cmp_decimal((u, s), o);
+            let (ru, rs) = if name == "max" {
+                if ord != std::cmp::Ordering::Less {
+                    (u, s)
+                } else {
+                    o
                 }
-                _ => {
-                    if a <= b {
-                        (u, s)
-                    } else {
-                        o
-                    }
-                }
+            } else if ord != std::cmp::Ordering::Greater {
+                (u, s)
+            } else {
+                o
             };
             new_num(vm, &class, ru, rs)?
         }
@@ -849,5 +855,38 @@ mod tests {
         assert_eq!(rescale(12345, 3, 1, "HALF_EVEN").unwrap(), 123);
         assert_eq!(strip(1200, 2), (12, 0));
         assert_eq!(strip(0, 5), (0, 0));
+    }
+
+    #[test]
+    fn multiply_max_min_do_not_overflow_on_distant_scales() {
+        let mut vm = Engine::new(Vec::new(), crate::VmConfig::default());
+        let obj = |v: Value| match v {
+            Value::Obj(r) => r,
+            other => panic!("expected BigDecimal, got {other:?}"),
+        };
+        let a = obj(new_num(&mut vm, BD, 1, -30).unwrap());
+        let b = obj(new_num(&mut vm, BD, 1, 30).unwrap());
+        let sig = "(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;";
+
+        let prod = obj(
+            instance_intrinsic(&mut vm, BD, "multiply", sig, a, &[Value::Obj(b)])
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(vm.bignums.get(&prod).copied(), Some((1, 0)));
+
+        let mx = obj(
+            instance_intrinsic(&mut vm, BD, "max", sig, a, &[Value::Obj(b)])
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(vm.bignums.get(&mx).copied(), Some((1, -30)));
+
+        let mn = obj(
+            instance_intrinsic(&mut vm, BD, "min", sig, a, &[Value::Obj(b)])
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(vm.bignums.get(&mn).copied(), Some((1, 30)));
     }
 }

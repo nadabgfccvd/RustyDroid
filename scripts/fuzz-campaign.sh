@@ -332,7 +332,8 @@ run_target() { # crate target max_len
     ) > "${LOGDIR}/${crate}-${target}.log" 2>&1
     echo "[$(date +%H:%M:%S)] concluído: ${crate}/${target}" >> "${LOGDIR}/done.txt"
 }
-for spec in "rd-apk apk_full 16777216" "rd-apk zip 16777216" "rd-apk axml 2097152" \
+for spec in "rd-apk apk_full 16777216" "rd-apk zip 16777216" "rd-apk xapk 16777216" \
+            "rd-apk paged_zip 16777216" "rd-apk axml 2097152" \
             "rd-apk arsc 4194304" "rd-dex dex 10485760" \
             "rd-ndk elf 2097152" "rd-engine-wasm wasm_module 2097152"; do
     # shellcheck disable=SC2086

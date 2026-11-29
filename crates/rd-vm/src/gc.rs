@@ -189,6 +189,7 @@ impl Engine {
         // where values contain heap refs and purged in `gc_purge`); formatting
         // them here would pin every entry forever as a strong root.
         let objects = std::mem::take(&mut self.fw.objects);
+        let sublists = std::mem::take(&mut self.fw.sublists);
         let resources = self.fw.resources.take();
         let m8 = std::mem::take(&mut self.fw.m8);
         #[cfg(feature = "advanced-components")]
@@ -205,6 +206,7 @@ impl Engine {
         let org_json = std::mem::take(&mut self.fw.org_json);
         let _ = write!(s, "{:?}", self.fw);
         self.fw.objects = objects;
+        self.fw.sublists = sublists;
         self.fw.resources = resources;
         self.fw.m8 = m8;
         #[cfg(feature = "advanced-components")]
@@ -221,40 +223,31 @@ impl Engine {
         self.fw.xml = xml;
         self.fw.io_chars = io_chars;
         self.fw.org_json = org_json;
-        // #304: `self.sparse` is deliberately NOT rendered here. Conservative
-        // Debug tokenization would turn every SparseArray key/value ObjRef into
-        // a strong root, so an unreachable SparseArray (and any scalar that
-        // happens to look like an ObjRef key) was pinned for the whole session.
-        // It is now traced precisely as an engine-level ephemeron map instead
-        // (see `ephem_keys` / `trace_ephemeron_owner` / `purge_dead` below).
+        // #304 + ephemeron tables: `self.sparse`, `self.fw.sublists`,
+        // `self.intent_meta`, `self.view_props`, `self.attach_listeners`,
+        // `self.vto`/`self.vto_by_root`, `self.activity_results`, and
+        // `self.back_dispatchers`/`self.back_callbacks` are deliberately NOT
+        // rendered here. Formatting them as strong roots pins every transient
+        // Intent, recycled View, List.subList, and finished Activity forever.
+        // Instead they are traced precisely as ephemeron maps keyed by owner
+        // ObjRef and purged on sweep.
         // SoundPool load completions (android_media.rs) hold their pool alive.
         let _ = write!(s, "|{:?}", self.pending_sound_loads);
         let _ = write!(
             s,
-            "|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             self.statics,
             self.threads,
             self.pending_permission_results,
             self.window_decor,
-            self.view_props,
-            self.attach_listeners,
             self.attached_views,
             self.window_attached,
             self.window_token,
         );
         let _ = write!(
             s,
-            "|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-            self.gfx.frame,
-            self.vto,
-            self.vto_by_root,
-            self.frames,
-            self.activity_callbacks,
-            self.activity_results,
-            self.back_dispatchers,
-            self.back_callbacks,
-            self.intent_meta,
-            self.content,
+            "|{:?}|{:?}|{:?}|{:?}",
+            self.gfx.frame, self.frames, self.activity_callbacks, self.content,
         );
     }
 
@@ -327,6 +320,23 @@ impl Engine {
         // cannot see it. Without this an unreachable SparseArray stays pinned
         // forever by has_side bit 4 (and a minor GC never re-scans it).
         ephem_keys.extend(self.sparse.keys().copied());
+        ephem_keys.extend(self.fw.sublists.keys().copied());
+        ephem_keys.extend(self.intent_meta.keys().copied());
+        ephem_keys.extend(self.attach_listeners.keys().copied());
+        ephem_keys.extend(self.vto.keys().copied());
+        ephem_keys.extend(self.vto_by_root.keys().copied());
+        ephem_keys.extend(self.activity_results.keys().copied());
+        ephem_keys.extend(self.back_dispatchers.keys().copied());
+        ephem_keys.extend(self.back_callbacks.keys().copied());
+        // Group `view_props` object references by owner once per cycle so
+        // tracing an owner is O(1) instead of scanning all view properties.
+        let mut view_prop_refs: rustc_hash::FxHashMap<ObjRef, Vec<ObjRef>> = Default::default();
+        for ((owner, _), val) in &self.view_props {
+            if let Value::Obj(x) = val {
+                view_prop_refs.entry(*owner).or_default().push(*x);
+            }
+        }
+        ephem_keys.extend(view_prop_refs.keys().copied());
         side_keys.extend(self.fw.objects.keys().copied());
         side_keys.extend(self.gfx.objs.keys().copied());
         let mut has_side = vec![0u8; n + 1];
@@ -492,6 +502,51 @@ impl Engine {
                         }
                     }
                 }
+                if let Some(&(parent, _, _)) = self.fw.sublists.get(&r) {
+                    cand.push(parent);
+                }
+                if let Some(meta) = self.intent_meta.get(&r) {
+                    let fields = [
+                        &meta.action,
+                        &meta.data,
+                        &meta.mime,
+                        &meta.package,
+                        &meta.component_obj,
+                        &meta.identifier,
+                        &meta.selector,
+                    ];
+                    for v in fields.into_iter().flatten() {
+                        if let Value::Obj(x) = v {
+                            cand.push(*x);
+                        }
+                    }
+                    for v in &meta.categories {
+                        if let Value::Obj(x) = v {
+                            cand.push(*x);
+                        }
+                    }
+                }
+                if let Some(refs) = view_prop_refs.get(&r) {
+                    cand.extend(refs.iter().copied());
+                }
+                if let Some(listeners) = self.attach_listeners.get(&r) {
+                    cand.extend(listeners.iter().copied());
+                }
+                if let Some(obs) = self.vto.get(&r) {
+                    cand.extend(obs.listeners.iter().map(|(_, l)| *l));
+                }
+                if let Some(&obs) = self.vto_by_root.get(&r) {
+                    cand.push(obs);
+                }
+                if let Some(&(_, Some(data))) = self.activity_results.get(&r) {
+                    cand.push(data);
+                }
+                if let Some(&disp) = self.back_dispatchers.get(&r) {
+                    cand.push(disp);
+                }
+                if let Some(cbs) = self.back_callbacks.get(&r) {
+                    cand.extend(cbs.iter().map(|(_, cb)| *cb));
+                }
             }
             for x in cand.drain(..) {
                 m.push(x);
@@ -567,8 +622,17 @@ impl Engine {
         self.break_iters.retain(|r, _| alive(r));
         self.system_ui_visibility.retain(|r, _| alive(r));
         host_ephemerons::purge_dead(&mut self.fw, &alive);
-        // #304: same for the engine-level SparseArray owners.
+        // #304 + ephemeron side tables: purge freed owner slots.
         self.sparse.retain(|r, _| alive(r));
+        self.fw.sublists.retain(|r, _| alive(r));
+        self.intent_meta.retain(|r, _| alive(r));
+        self.view_props.retain(|(r, _), _| alive(r));
+        self.attach_listeners.retain(|r, _| alive(r));
+        self.vto.retain(|r, _| alive(r));
+        self.vto_by_root.retain(|r, _| alive(r));
+        self.activity_results.retain(|r, _| alive(r));
+        self.back_dispatchers.retain(|r, _| alive(r));
+        self.back_callbacks.retain(|r, _| alive(r));
         #[cfg(feature = "native")]
         if let Some(native) = &mut self.native {
             cleared_weak += native.purge_dead_weak(&alive);
@@ -1286,5 +1350,120 @@ mod tests {
             !vm.system_ui_visibility.contains_key(&r_view),
             "recycled ObjRef must not inherit stale system_ui_visibility"
         );
+    }
+
+    #[test]
+    fn ephemeron_engine_tables_collect_dead_and_keep_live_referents() {
+        fn alloc(vm: &mut Engine, cls: &str) -> ObjRef {
+            vm.heap.alloc_instance(cls.into(), vec![]).unwrap()
+        }
+        fn alloc_str(vm: &mut Engine, s: &str) -> ObjRef {
+            crate::intrinsics::alloc_string(vm, s.into()).unwrap()
+        }
+
+        let mut vm = Engine::new(vec![], Default::default());
+        for _ in 0..64 {
+            alloc(&mut vm, "LPad;");
+        }
+        // Unreachable entries in sublists, intent_meta, view_props, attach_listeners,
+        // vto/vto_by_root, activity_results, back_dispatchers/back_callbacks.
+        let dead_sub = alloc(&mut vm, "Ljava/util/ArrayList;");
+        let dead_parent = alloc(&mut vm, "Ljava/util/ArrayList;");
+        vm.fw.sublists.insert(dead_sub, (dead_parent, 0, 1));
+
+        let dead_intent = alloc(&mut vm, "Landroid/content/Intent;");
+        let dead_action = alloc_str(&mut vm, "dead.ACTION");
+        vm.intent_meta.insert(
+            dead_intent,
+            crate::bundle::IntentMeta {
+                action: Some(Value::Obj(dead_action)),
+                ..Default::default()
+            },
+        );
+
+        let dead_view = alloc(&mut vm, "Landroid/view/View;");
+        let dead_tag = alloc_str(&mut vm, "dead_tag");
+        let dead_listener = alloc(&mut vm, "LListener;");
+        let tag_key = (dead_view, "tag".into());
+        vm.view_props.insert(tag_key, Value::Obj(dead_tag));
+        vm.attach_listeners.insert(dead_view, vec![dead_listener]);
+
+        let dead_obs = alloc(&mut vm, "Landroid/view/ViewTreeObserver;");
+        let dead_vto_l = alloc(&mut vm, "LVtoL;");
+        vm.vto_by_root.insert(dead_view, dead_obs);
+        vm.vto.insert(
+            dead_obs,
+            crate::vto::Observer {
+                listeners: vec![("OnPreDrawListener".into(), dead_vto_l)],
+                alive: true,
+            },
+        );
+
+        let dead_act = alloc(&mut vm, "Landroid/app/Activity;");
+        let dead_res_data = alloc(&mut vm, "Landroid/content/Intent;");
+        let dead_disp = alloc(&mut vm, "LDisp;");
+        let dead_cb = alloc(&mut vm, "LCb;");
+        let dead_res = (-1, Some(dead_res_data));
+        vm.activity_results.insert(dead_act, dead_res);
+        vm.back_dispatchers.insert(dead_act, dead_disp);
+        vm.back_callbacks.insert(dead_disp, vec![(1, dead_cb)]);
+
+        // Reachable owners (pinned in statics) must keep their referents alive.
+        let live_intent = alloc(&mut vm, "Landroid/content/Intent;");
+        let live_action = alloc_str(&mut vm, "live.ACTION");
+        vm.intent_meta.insert(
+            live_intent,
+            crate::bundle::IntentMeta {
+                action: Some(Value::Obj(live_action)),
+                ..Default::default()
+            },
+        );
+        let k_intent = ("LKeep;".into(), "i".into());
+        vm.statics.insert(k_intent, Value::Obj(live_intent));
+
+        let live_sub = alloc(&mut vm, "Ljava/util/ArrayList;");
+        let live_parent = alloc(&mut vm, "Ljava/util/ArrayList;");
+        vm.fw.sublists.insert(live_sub, (live_parent, 0, 1));
+        let k_sub = ("LKeep;".into(), "s".into());
+        vm.statics.insert(k_sub, Value::Obj(live_sub));
+
+        vm.gc();
+
+        for r in [
+            dead_sub,
+            dead_parent,
+            dead_intent,
+            dead_action,
+            dead_view,
+            dead_tag,
+            dead_listener,
+            dead_obs,
+            dead_vto_l,
+            dead_act,
+            dead_res_data,
+            dead_disp,
+            dead_cb,
+        ] {
+            assert_eq!(
+                vm.heap.class_of(r).unwrap(),
+                FREED_CLASS,
+                "unreachable ephemeron object {r} must be collected"
+            );
+        }
+        assert!(!vm.fw.sublists.contains_key(&dead_sub));
+        assert!(!vm.intent_meta.contains_key(&dead_intent));
+        assert!(!vm.view_props.contains_key(&(dead_view, "tag".into())));
+        assert!(!vm.attach_listeners.contains_key(&dead_view));
+        assert!(!vm.vto.contains_key(&dead_obs));
+        assert!(!vm.vto_by_root.contains_key(&dead_view));
+        assert!(!vm.activity_results.contains_key(&dead_act));
+        assert!(!vm.back_dispatchers.contains_key(&dead_act));
+        assert!(!vm.back_callbacks.contains_key(&dead_disp));
+
+        // Live owners and their ephemeron referents must survive.
+        assert_ne!(vm.heap.class_of(live_intent).unwrap(), FREED_CLASS);
+        assert_ne!(vm.heap.class_of(live_action).unwrap(), FREED_CLASS);
+        assert_ne!(vm.heap.class_of(live_sub).unwrap(), FREED_CLASS);
+        assert_ne!(vm.heap.class_of(live_parent).unwrap(), FREED_CLASS);
     }
 }
