@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795919470828,
+  "lastUpdate": 1795958591564,
   "repoUrl": "https://github.com/nadabgfccvd/RustyDroid",
   "entries": {
     "rd-dex parse tables": [
@@ -8079,6 +8079,42 @@ window.BENCHMARK_DATA = {
             "name": "parse_field_ids_20k",
             "value": 3260,
             "range": "± 43",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "117041552+nadabgfccvd@users.noreply.github.com",
+            "name": "nadabgfccvd",
+            "username": "nadabgfccvd"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "443b71f907b1b09dd9a30e2ec18cbc8ebfaa7acc",
+          "message": "fix: harden org.json, jcrypto, CharBuffer, arraycopy, Reader chains, and NDK fputs (#677)\n\n* fix: harden org.json, jcrypto, CharBuffer, arraycopy, Reader chains, and NDK fputs\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: resolve borrow/oom_throwable compile errors and rustfmt formatting\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: resolve two-phase borrow in org_json::wrap and normalize rustfmt formatting\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: replace closure get_opt with fn for lifetime elision and satisfy rustfmt\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: resolve clippy collapsible_match/or_fun_call lints and rustfmt formatting\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: resolve manual_clamp/manual_strip clippy lints and map-key rustfmt wrapping\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: borrow pattern in jcrypto/jlsystem and simplify map-key rustfmt\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: restore Value::Obj binding in jcrypto and simplify long chains for rustfmt\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: replace 60-char ctr array literal and simplify slice/float formatting\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: satisfy rustfmt and clippy::cloned_ref_to_slice_refs in org_json tests\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* ci: retrigger CI after transient Maven Central outage in room-fixture\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n---------\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>",
+          "timestamp": "2026-11-29T10:22:22-03:00",
+          "tree_id": "cdc2eefe931c6874b1aa9f4790c785a49ae8424e",
+          "url": "https://github.com/nadabgfccvd/RustyDroid/commit/443b71f907b1b09dd9a30e2ec18cbc8ebfaa7acc"
+        },
+        "date": 1795958589420,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "parse_method_ids_20k",
+            "value": 3290,
+            "range": "± 13",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "parse_field_ids_20k",
+            "value": 3289,
+            "range": "± 6",
             "unit": "ns/iter"
           }
         ]
