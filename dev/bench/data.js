@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795905638963,
+  "lastUpdate": 1795919470828,
   "repoUrl": "https://github.com/nadabgfccvd/RustyDroid",
   "entries": {
     "rd-dex parse tables": [
@@ -8043,6 +8043,42 @@ window.BENCHMARK_DATA = {
             "name": "parse_field_ids_20k",
             "value": 3863,
             "range": "± 18",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "117041552+nadabgfccvd@users.noreply.github.com",
+            "name": "nadabgfccvd",
+            "username": "nadabgfccvd"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f27e10333f662c6b7c00e15aa0a19df511e8012e",
+          "message": "Harden ByteBuffer/BigDecimal/GC/NDK/SQLite correctness and expand APK fuzzing (#676)\n\n* Harden ByteBuffer/BigDecimal/GC/NDK/SQLite correctness and expand APK fuzzing\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Fix rustfmt formatting and clippy dead_code on parse_long\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Format jnio.rs and gc.rs calls to satisfy rustfmt\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* Restore exact rustfmt formatting on jnio, jraf, and gc\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n---------\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>",
+          "timestamp": "2026-11-28T23:30:24-03:00",
+          "tree_id": "68aa64d356d38f432f5f6a2ab8726f06ef474ff5",
+          "url": "https://github.com/nadabgfccvd/RustyDroid/commit/f27e10333f662c6b7c00e15aa0a19df511e8012e"
+        },
+        "date": 1795919467933,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "parse_method_ids_20k",
+            "value": 3260,
+            "range": "± 50",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "parse_field_ids_20k",
+            "value": 3260,
+            "range": "± 43",
             "unit": "ns/iter"
           }
         ]
