@@ -229,9 +229,10 @@ fn reset_char_sequence_charges_heap_budget_and_use_pattern_checks_type() {
     );
     assert_eq!(exception_class(bad), "Ljava/lang/ClassCastException;");
 
-    // Allocate an input that fits once in the 2 MiB budget, then resetting a
-    // matcher onto it must charge the mirrored input copy and trip OOME.
-    let big = s(&mut e, &"a".repeat(1_100_000));
+    // Allocate an input that fits once in the 2 MiB budget (~1.2 MB in UTF-16
+    // accounting), then resetting a matcher onto it must charge the mirrored
+    // input copy and trip OOME (~2.4 MB > 2 MiB).
+    let big = s(&mut e, &"a".repeat(600_000));
     let res = e.invoke_instance(
         m,
         "reset",

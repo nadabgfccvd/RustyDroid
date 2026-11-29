@@ -2193,6 +2193,9 @@ pub(crate) fn os_rename(h: &VfsHandle, old_path: &str, new_path: &str) -> Result
     if old_path == new_path {
         return os_stat(h, &old_path).map(|_| ());
     }
+    if old_path == "/" || new_path == "/" {
+        return Err(OS_EINVAL);
+    }
     h.with(|v| {
         let vfs = v;
         let old_kind = os_classify(vfs, &old_path);
@@ -2208,10 +2211,7 @@ pub(crate) fn os_rename(h: &VfsHandle, old_path: &str, new_path: &str) -> Result
             _ => {}
         }
         os_parent_status(vfs, &new_path)?;
-        if old_path == "/"
-            || new_path == "/"
-            || (old_kind == OsPathKind::Dir && new_path.starts_with(&format!("{old_path}/")))
-        {
+        if old_kind == OsPathKind::Dir && new_path.starts_with(&format!("{old_path}/")) {
             return Err(OS_EINVAL);
         }
         if new_kind == OsPathKind::File {
