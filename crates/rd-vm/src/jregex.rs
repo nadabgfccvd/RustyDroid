@@ -787,6 +787,7 @@ pub fn instance_intrinsic(
                         .collect()
                 })
             };
+            st.append = 0;
             match groups {
                 Some(g) => {
                     st.next = g[0].map(|x| x.1).unwrap_or(0);
@@ -806,12 +807,16 @@ pub fn instance_intrinsic(
             let cap = output_cap(vm);
             let r = replace(&re, &st.input, &rep, name == "replaceAll", cap)?;
             st.next = 0;
+            st.append = 0;
             st.matched = false;
+            st.groups.clear();
             jstr(vm, r)?
         }
         "reset" => {
             if let Some(a) = args.first() {
-                st.input = req_char_seq(vm, Some(a), "Matcher.reset(null)")?;
+                let input = req_char_seq(vm, Some(a), "Matcher.reset(null)")?;
+                mirror_input(vm, recv, &input)?;
+                st.input = input;
             }
             st.next = 0;
             st.append = 0;
@@ -827,7 +832,14 @@ pub fn instance_intrinsic(
                     "Pattern cannot be null",
                 ));
             };
+            if vm.heap.class_of(*p).ok() != Some(PATTERN) {
+                return Err(exc(
+                    "Ljava/lang/ClassCastException;",
+                    "usePattern expects a java.util.regex.Pattern",
+                ));
+            }
             st.pattern = *p;
+            st.append = 0;
             st.groups.clear();
             st.matched = false;
             Value::Obj(recv)
@@ -841,14 +853,27 @@ pub fn instance_intrinsic(
                     "appendReplacement(null)",
                 ));
             };
+            let cap = output_cap(vm);
             let text = if name == "appendTail" {
-                st.input[st.append..].to_string()
+                let start = st.append.min(st.input.len());
+                check_out_cap(st.input.len() - start, cap)?;
+                st.input[start..].to_string()
             } else {
                 let rep = req_char_seq(vm, args.get(1), "appendReplacement(sb, null)")?;
                 if !st.matched {
                     return Err(no_match());
                 }
                 let (s, e) = st.groups[0].unwrap_or((0, 0));
+                if st.append > s || s > e || e > st.input.len() {
+                    return Err(exc(
+                        "Ljava/lang/IndexOutOfBoundsException;",
+                        format!(
+                            "append position {} exceeds match start {}",
+                            u16_of(&st.input, st.append),
+                            u16_of(&st.input, s),
+                        ),
+                    ));
+                }
                 // Expand against the stored groups, not a new unanchored search:
                 // for `a|ab` the stored match is "ab" (#374).
                 let input = st.input.clone();
@@ -857,7 +882,12 @@ pub fn instance_intrinsic(
                     .iter()
                     .map(|g| g.map(|(a, b)| &input[a..b]))
                     .collect();
-                let t = format!("{}{}", &input[st.append..s], expand(&re, &rep, &texts)?);
+                let expanded = expand(&re, &rep, &texts)?;
+                let total_len = (s - st.append).saturating_add(expanded.len());
+                check_out_cap(total_len, cap)?;
+                let mut t = String::with_capacity(total_len);
+                t.push_str(&input[st.append..s]);
+                t.push_str(&expanded);
                 st.append = e;
                 t
             };

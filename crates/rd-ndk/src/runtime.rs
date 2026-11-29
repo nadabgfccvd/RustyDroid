@@ -1603,10 +1603,12 @@ impl Runtime {
                 }
             }
             let mut l_count = 0usize;
+            let mut h_count = 0usize;
             let mut intmax = false;
             while i < fmt.len() && b"hlzjtL".contains(&fmt[i]) {
                 match fmt[i] {
                     b'l' => l_count += 1,
+                    b'h' => h_count += 1,
                     b'j' => intmax = true,
                     b'z' | b't' if self.abi != Abi::Arm => l_count = l_count.max(1),
                     _ => {}
@@ -1627,6 +1629,10 @@ impl Runtime {
                     let raw = self.next_arg(t, src, wide)?;
                     let v = if wide {
                         raw as i64
+                    } else if h_count >= 2 {
+                        i64::from(raw as i8)
+                    } else if h_count == 1 {
+                        i64::from(raw as i16)
                     } else {
                         i64::from(raw as i32)
                     };
@@ -1667,7 +1673,15 @@ impl Runtime {
                 b'u' | b'x' | b'X' | b'o' => {
                     zero_handled = true;
                     let raw = self.next_arg(t, src, wide)?;
-                    let v = if wide { raw } else { raw & 0xffff_ffff };
+                    let v = if wide {
+                        raw
+                    } else if h_count >= 2 {
+                        raw & 0xff
+                    } else if h_count == 1 {
+                        raw & 0xffff
+                    } else {
+                        raw & 0xffff_ffff
+                    };
                     let mut digits = match conv {
                         b'u' => v.to_string(),
                         b'x' => format!("{v:x}"),
@@ -2668,6 +2682,35 @@ for raw in sys.stdin:
             rt.libc("__strchr_chk", &mk(vec![s, b'b' as u64, 3, 0, 0, 0])),
             Err(ref e) if e.code == "NATIVE_ABORT"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn printf_honors_h_and_hh_length_modifiers() -> Result<()> {
+        let mut rt = mock_runtime(Abi::X86_64)?;
+        let mk = |args: Vec<u64>| Trap {
+            slot: 0,
+            args,
+            fp: Vec::new(),
+            sp: 0x6000_0100,
+        };
+        let dst = rt.allocate(64)?;
+
+        let fmt1 = rt.alloc_bytes(b"%02hhx %hhu %hhd\0")?;
+        let n1 = rt.libc(
+            "snprintf",
+            &mk(vec![dst, 64, fmt1, u64::MAX, 0x1234, 0x00ff]),
+        )?;
+        assert_eq!(n1.bits, 8);
+        assert_eq!(rt.read(dst, 9)?, b"ff 52 -1\0");
+
+        let fmt2 = rt.alloc_bytes(b"%hx %hu %hd\0")?;
+        let n2 = rt.libc(
+            "snprintf",
+            &mk(vec![dst, 64, fmt2, 0x123456, u64::MAX, 0xffff]),
+        )?;
+        assert_eq!(n2.bits, 13);
+        assert_eq!(rt.read(dst, 14)?, b"3456 65535 -1\0");
         Ok(())
     }
 }

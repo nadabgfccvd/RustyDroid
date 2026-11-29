@@ -106,6 +106,7 @@ fn run() -> Result<()> {
             gms_spec(&root, &out)
         }
         Some("sync-docs") => sync_docs(&root),
+        Some("verify-docs") => verify_doc_sync(&root),
         Some("check") => run_local_checks(&root),
         Some("--help") | Some("help") | None => {
             println!("xtask — RustyDroid build tasks");
@@ -114,7 +115,8 @@ fn run() -> Result<()> {
             println!();
             println!("COMMANDS:");
             println!("  sync-docs               regenera todos os placares/tabelas (compat/engine/api/jetpack/gms)");
-            println!("  check                   roda os gates locais de CI (fmt, clippy, links, pins, drift de docs)");
+            println!("  verify-docs             verifica em modo read-only que todos os docs/tabelas gerados estão em sync");
+            println!("  check                   roda os gates locais de CI (fmt, clippy, links, pins, scripts, drift de docs)");
             println!("  compat-report [out.md]  gera docs/compat-matrix.md (placar oficial)");
             println!("  engine-report [out.md]  gera docs/engine-registry.md (Apêndice G)");
             println!("  engine-spec [out.md]    regenera apenas a tabela marcada em RustyDroid.md");
@@ -243,6 +245,7 @@ fn run_local_checks(root: &Path) -> Result<()> {
             "clippy",
             "--workspace",
             "--all-targets",
+            "--locked",
             "--",
             "-D",
             "warnings",
@@ -282,7 +285,34 @@ fn run_local_checks(root: &Path) -> Result<()> {
         "python3",
         &["scripts/check_action_pins.py"],
     )?;
+    run_script_tests(root)?;
     println!("check: all local CI checks passed");
+    Ok(())
+}
+
+fn run_script_tests(root: &Path) -> Result<()> {
+    let dir = root.join("tests").join("scripts");
+    let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("listing {}", dir.display()))?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("_test.sh"))
+        })
+        .collect();
+    scripts.sort();
+    for script in scripts {
+        let rel = script
+            .strip_prefix(root)
+            .unwrap_or(&script)
+            .to_string_lossy()
+            .into_owned();
+        run_step(root, &format!("script test {rel}"), "bash", &[&rel])?;
+    }
     Ok(())
 }
 

@@ -25,6 +25,7 @@ const FILE: &str = "Ljava/io/File;";
 const ATOMIC_FILE: &str = "Landroid/util/AtomicFile;";
 const MAX_VFS_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_VFS_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+const MAX_VFS_OPEN_FDS: usize = 1024;
 
 #[derive(Clone)]
 struct VfsMeta {
@@ -61,6 +62,7 @@ struct Vfs {
     open_descs: BTreeMap<i64, OpenDesc>,
     fds: BTreeMap<i32, i64>,
     next_desc: i64,
+    next_temp: u64,
 }
 
 /// Disco virtual de uma sessão (ADR 024, passo 4). Clonar o handle dá mais
@@ -403,18 +405,34 @@ pub fn static_intrinsic(
                 .as_str(*pre_ref)
                 .map_err(|e| crate::err::vm_error("VM_TYPE_ERROR", e))?
                 .to_string();
+            if pre.len() < 3 {
+                return Err(atomic_throw(
+                    "Ljava/lang/IllegalArgumentException;",
+                    "Prefix string too short",
+                ));
+            }
             let suf = str_arg(vm, args.get(1)).unwrap_or_else(|| ".tmp".into());
+            if pre.contains('/') || pre.contains('\0') || suf.contains('/') || suf.contains('\0') {
+                return Err(atomic_throw(
+                    "Ljava/io/IOException;",
+                    "Invalid temp file name",
+                ));
+            }
             let dir = match args.get(2) {
                 Some(Value::Obj(d)) => path_of(vm, *d),
                 _ => "/data/local/tmp".into(),
             };
             mkdirs(&vm.fw.vfs.clone(), &dir);
-            let n = vm.fw.vfs.clone().with(|v| v.files.len());
-            let p = format!("{dir}/{pre}{n}{suf}");
-            vm.fw
-                .vfs
-                .clone()
-                .with(|v| v.files.insert(absolute(&p), Vec::new()));
+            let p = vm.fw.vfs.clone().with(|v| loop {
+                let n = v.next_temp;
+                v.next_temp = v.next_temp.wrapping_add(1);
+                let candidate = format!("{dir}/{pre}{n}{suf}");
+                let abs = absolute(&candidate);
+                if !v.files.contains_key(&abs) && !v.dirs.contains(&abs) {
+                    v.files.insert(abs, Vec::new());
+                    break candidate;
+                }
+            });
             new_file(vm, &p)?
         }
         _ => return Ok(None),
@@ -581,6 +599,7 @@ fn atomic_file_intrinsic(
                 return Err(atomic_throw("Ljava/io/IOException;", "scratch buffer"));
             };
             let mut contents = Vec::new();
+            let mut zero_reads = 0usize;
             loop {
                 let count = vm
                     .invoke_instance(
@@ -595,11 +614,39 @@ fn atomic_file_intrinsic(
                     break;
                 }
                 if count == 0 {
+                    zero_reads += 1;
+                    if zero_reads > 64 {
+                        let _ = vm.invoke_instance(stream, "close", "()V", &[]);
+                        return Err(atomic_throw(
+                            "Ljava/io/IOException;",
+                            "AtomicFile.readFully: stream returned 0 bytes repeatedly",
+                        ));
+                    }
                     continue;
+                }
+                zero_reads = 0;
+                let scratch_len = vm.heap.as_array_elems(scratch_ref)?.0.len();
+                let take = (count as usize).min(scratch_len);
+                let next_len = contents.len().saturating_add(take);
+                if next_len > MAX_VFS_FILE_BYTES {
+                    let _ = vm.invoke_instance(stream, "close", "()V", &[]);
+                    return Err(atomic_throw(
+                        "Ljava/io/IOException;",
+                        "AtomicFile.readFully exceeds VFS file size limit",
+                    ));
+                }
+                let need_heap = next_len.saturating_mul(ElemKind::Int.byte_size());
+                let avail_heap = vm.heap.budget().saturating_sub(vm.heap.used());
+                if need_heap > avail_heap {
+                    let _ = vm.invoke_instance(stream, "close", "()V", &[]);
+                    return Err(crate::err::oom_throwable(crate::heap::OomError {
+                        requested: need_heap,
+                        budget: vm.heap.budget(),
+                    }));
                 }
                 let bytes = vm.heap.as_array_elems(scratch_ref)?.0;
                 contents.extend(
-                    bytes[..(count as usize).min(bytes.len())]
+                    bytes[..take]
                         .iter()
                         .map(|value| value.as_int().unwrap_or(0) as u8),
                 );
@@ -1456,6 +1503,7 @@ pub(crate) const OS_EEXIST: i32 = 17;
 pub(crate) const OS_ENOTDIR: i32 = 20;
 pub(crate) const OS_EISDIR: i32 = 21;
 pub(crate) const OS_EINVAL: i32 = 22;
+pub(crate) const OS_EMFILE: i32 = 24;
 pub(crate) const OS_EFBIG: i32 = 27;
 pub(crate) const OS_ENOSPC: i32 = 28;
 pub(crate) const OS_ENOTEMPTY: i32 = 39;
@@ -1655,7 +1703,14 @@ pub(crate) fn os_access(h: &VfsHandle, path: &str, mode: i32) -> Result<bool, i3
     })
 }
 
-fn os_alloc_desc(vfs: &mut Vfs, path: String, flags: i32, pos: u64) -> i32 {
+fn os_alloc_desc(vfs: &mut Vfs, path: String, flags: i32, pos: u64) -> Result<i32, i32> {
+    if vfs.fds.len() >= MAX_VFS_OPEN_FDS {
+        return Err(OS_EMFILE);
+    }
+    let mut fd = 3;
+    while vfs.fds.contains_key(&fd) {
+        fd += 1;
+    }
     if vfs.next_desc < 1 {
         vfs.next_desc = 1;
     }
@@ -1663,12 +1718,8 @@ fn os_alloc_desc(vfs: &mut Vfs, path: String, flags: i32, pos: u64) -> i32 {
     vfs.next_desc += 1;
     vfs.open_descs
         .insert(desc_id, OpenDesc { path, flags, pos });
-    let mut fd = 3;
-    while vfs.fds.contains_key(&fd) {
-        fd += 1;
-    }
     vfs.fds.insert(fd, desc_id);
-    fd
+    Ok(fd)
 }
 
 pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<i32, i32> {
@@ -1682,6 +1733,9 @@ pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Resul
     }
     h.with(|v| {
         let vfs = v;
+        if vfs.fds.len() >= MAX_VFS_OPEN_FDS {
+            return Err(OS_EMFILE);
+        }
         let kind = os_classify(vfs, &path);
         match kind {
             OsPathKind::NotDir => return Err(OS_ENOTDIR),
@@ -1730,7 +1784,7 @@ pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Resul
                 vfs.meta.insert(path.clone(), meta);
             }
         }
-        Ok(os_alloc_desc(vfs, path, flags, 0))
+        os_alloc_desc(vfs, path, flags, 0)
     })
 }
 
@@ -1741,7 +1795,7 @@ pub(crate) fn os_register_path(h: &VfsHandle, path: &str, flags: i32, pos: u64) 
         if os_classify(vfs, &path) != OsPathKind::File {
             return None;
         }
-        Some(os_alloc_desc(vfs, path, flags, pos))
+        os_alloc_desc(vfs, path, flags, pos).ok()
     })
 }
 
@@ -1774,6 +1828,9 @@ pub(crate) fn os_dup(h: &VfsHandle, fd: i32) -> Result<i32, i32> {
     h.with(|v| {
         let vfs = v;
         let desc_id = os_desc_id(vfs, fd)?;
+        if vfs.fds.len() >= MAX_VFS_OPEN_FDS {
+            return Err(OS_EMFILE);
+        }
         let mut new_fd = 3;
         while vfs.fds.contains_key(&new_fd) {
             new_fd += 1;
@@ -1784,7 +1841,7 @@ pub(crate) fn os_dup(h: &VfsHandle, fd: i32) -> Result<i32, i32> {
 }
 
 pub(crate) fn os_dup2(h: &VfsHandle, fd: i32, new_fd: i32) -> Result<i32, i32> {
-    if new_fd < 0 {
+    if !(0..MAX_VFS_OPEN_FDS as i32).contains(&new_fd) {
         return Err(OS_EBADF);
     }
     h.with(|v| {
@@ -1792,6 +1849,9 @@ pub(crate) fn os_dup2(h: &VfsHandle, fd: i32, new_fd: i32) -> Result<i32, i32> {
         let desc_id = os_desc_id(vfs, fd)?;
         if fd == new_fd {
             return Ok(new_fd);
+        }
+        if !vfs.fds.contains_key(&new_fd) && vfs.fds.len() >= MAX_VFS_OPEN_FDS {
+            return Err(OS_EMFILE);
         }
         if let Some(old_desc) = vfs.fds.remove(&new_fd) {
             os_cleanup_desc(vfs, old_desc);
@@ -2132,6 +2192,9 @@ pub(crate) fn os_rename(h: &VfsHandle, old_path: &str, new_path: &str) -> Result
     let new_path = os_abs(new_path);
     if old_path == new_path {
         return os_stat(h, &old_path).map(|_| ());
+    }
+    if old_path == "/" || new_path == "/" {
+        return Err(OS_EINVAL);
     }
     h.with(|v| {
         let vfs = v;

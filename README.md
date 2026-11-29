@@ -199,9 +199,9 @@ rd api-coverage list --domain view-ui --status partial
 MCP `get_api_usage` classifies an installed app's static DEX references against
 the same registry (`api_coverage` in the result); `compat_gaps` includes its
 domain/status summary, while `get_coverage` remains the dynamic execution
-counter. Regenerate the human report and spec table with
-`cargo xtask api-coverage-report`, `cargo xtask api-coverage-spec` and
-`cargo xtask compat-report`; see the [generated API coverage report](docs/api-coverage.md)
+counter. Regenerate the human report and spec table with `cargo xtask sync-docs`
+(or individually via `cargo xtask api-coverage-report`, `cargo xtask api-coverage-spec`
+and `cargo xtask compat-report`); see the [generated API coverage report](docs/api-coverage.md)
 and the [literal completion ledger](docs/appendix-c-literal-completion.md) for
 the merged Rounds 1–10 checkpoints and what still blocks promoting any
 `partial` package.
@@ -228,7 +228,7 @@ rd gms check --json
 
 Generated reports: [docs/jetpack.md](docs/jetpack.md), [docs/gms.md](docs/gms.md);
 ledger: [docs/appendix-d-e.md](docs/appendix-d-e.md). Regenerate with
-`cargo xtask jetpack-report` and `cargo xtask gms-report`.
+`cargo xtask sync-docs` (or `cargo xtask jetpack-report` and `cargo xtask gms-report`).
 
 ## 🧩 Appendix G — engine registry (detection only)
 
@@ -251,17 +251,19 @@ Hybrid APKs may match multiple engines. No assets/libraries are loaded or execut
 The catalog works with **no optional features**. Opt-in `lang-01`…`lang-12`
 features select contracts/dependencies, **not runtime implementations**. Existing
 DEX/Compose Android and opt-in three-ABI ELF/JNI routes remain partial; they are
-not the registry adapters or full Android/NDK support. Flutter, React Native,
-Mono, WASM and game-engine adapters remain pending (M11, execution plan in
-[ADR 013](docs/adr/013-m11-engine-execution-strategy.md)). Existing CLI/agent
-`advanced-components` defaults and opt-in `native`/`jit` features are preserved.
+not the registry adapters or full Android/NDK support. For M11 ([ADR 013](docs/adr/013-m11-engine-execution-strategy.md)),
+WASM slice S1 (`rd-engine-wasm`, `wasm-engine`/`wasm-execution`, [docs/m11-wasm.md](docs/m11-wasm.md))
+has landed, while Flutter, React Native, Mono and game-engine adapters remain
+pending. Existing CLI/agent `advanced-components` defaults and opt-in
+`native`/`jit` features are preserved.
 
 See the [generated registry](docs/engine-registry.md),
 [ADR 003](docs/adr/003-appendix-g-engine-registry.md) and
 [current integration validation](docs/appendix-g-integration.md) and
 [historical branch validation](docs/appendix-g-validation.md).
-Regenerate with `cargo xtask engine-report`, `cargo xtask engine-spec` and
-`cargo xtask compat-report`; tests reject catalog/spec/scoreboard drift.
+Regenerate all generated docs with `cargo xtask sync-docs` (or individually via
+`cargo xtask engine-report`, `cargo xtask engine-spec` and
+`cargo xtask compat-report`); tests reject catalog/spec/scoreboard drift.
 
 ---
 
@@ -301,7 +303,7 @@ software e um **modo dedicado a agentes de IA (MCP)** com 52 ferramentas estrutu
 - **Piso de performance:** Motorola Moto E5 (Snapdragon 425, 2 GB RAM) — todos os
   budgets de performance são calibrados nele, não em emuladores modernos
   (`rd perf` mede startup e RSS contra esses orçamentos, com gate de CI)
-- **Piso de API:** `minSdkVersion 26` · **teto:** `targetSdk 36`
+- **Piso de API:** `minSdkVersion 9` para execução ([ADR 016](docs/adr/016-api-floor-9.md); API 9–25 best-effort T0, 26–36 tiers completos) · **teto:** `targetSdk 36`
 - **Testes de cenário:** `rd test suite.json` executa cenários JSON contra o
   agente e emite JUnit XML (M6)
 - **Desenvolvido pesadamente com auxílio de IA** — especificação, código e CI, com

@@ -54,10 +54,8 @@ jobs:
       - name: Documented `cargo xtask` alias works
         run: cargo xtask --help
 
-      - name: Scoreboard is in sync with `cargo xtask compat-report`
-        run: |
-          cargo xtask compat-report /tmp/compat-matrix.generated.md
-          diff -u docs/compat-matrix.md /tmp/compat-matrix.generated.md
+      - name: Generated docs and spec tables are in sync (`cargo xtask verify-docs`)
+        run: cargo xtask verify-docs
 
       - name: No token-like secrets committed
         run: |
@@ -91,6 +89,9 @@ jobs:
 
       - name: Maven resolver self-tests
         run: bash tests/scripts/maven_resolve_test.sh
+
+      - name: Golden perf gate self-tests
+        run: bash tests/scripts/perf_gate_test.sh
 
       # A pinned action SHA that does not exist parses fine, passes YAML lint,
       # and then kills the workflow at `Set up job` before a single step runs —
@@ -311,18 +312,16 @@ jobs:
   # (see nightly-compat.yml). Numbers are emulated estimates
   # (cpu_single_thread_factor), not a real Moto E5 measurement.
   #
-  # continue-on-error (2026-11-23): the STARTUP_BUDGET_EMULATED_MS of 1500 ms
-  # (ADR 008 Stage 5) was calibrated on the *trivial* gate APK (p50 ~1330 ms).
-  # On shared runners the real 11 MB primftpd measures p50 ~1398 ms / max
-  # ~1504 ms — within noise of that budget, so a blocking gate would be flaky
-  # for the wrong reason. The job stays as continuous evidence; flipping it to
-  # blocking needs a maintainer budget decision for real APKs (per-APK budget,
-  # DoD's 2000 ms, or p50 semantics — see PR #666 for the numbers).
+  # Deterministic memory budgets (`rss_peak`, `app_heap_peak`) and `rd perf`
+  # execution failures are blocking here. Only `startup_cold_emulated_max`
+  # stays advisory inside `golden-apks/perf-gate.sh` (unless
+  # PERF_STRICT_STARTUP=1 is set) because shared-runner timing variance on the
+  # 11 MB primftpd APK sits right near the 1500 ms budget calibrated on the
+  # trivial gate APK (see PR #666).
   golden-perf:
     name: Golden perf gate (M7, moto-e5)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

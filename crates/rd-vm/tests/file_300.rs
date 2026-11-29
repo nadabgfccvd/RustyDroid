@@ -467,3 +467,223 @@ fn issue_300_absolute_normalization_realpath_empty_file_npe_and_rename_subtree()
         Value::Int(0)
     );
 }
+
+#[test]
+fn os_rename_rejects_root_source_or_destination() {
+    let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut e = engine();
+    let dir = new_java_file(&mut e, "/t300_root_guard");
+    assert_eq!(
+        e.invoke_instance(dir, "mkdirs", "()Z", &[])
+            .expect("mkdirs"),
+        Value::Int(1)
+    );
+
+    let root = jstr(&mut e, "/");
+    let dst = jstr(&mut e, "/t300_root_moved");
+    let res = e.invoke_static(
+        ANDROID_OS,
+        "rename",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        &[root.clone(), dst],
+    );
+    assert_errno(&e, res, 22);
+
+    let src = jstr(&mut e, "/t300_root_guard");
+    let res_dst = e.invoke_static(
+        ANDROID_OS,
+        "rename",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        &[src, root],
+    );
+    assert_errno(&e, res_dst, 22);
+
+    let root_file = new_java_file(&mut e, "/");
+    let dst_file = new_java_file(&mut e, "/t300_root_moved");
+    assert_eq!(
+        e.invoke_instance(
+            root_file,
+            "renameTo",
+            "(Ljava/io/File;)Z",
+            &[Value::Obj(dst_file)],
+        )
+        .expect("File(/).renameTo"),
+        Value::Int(0)
+    );
+    assert_eq!(
+        e.invoke_instance(root_file, "isDirectory", "()Z", &[])
+            .expect("root still directory"),
+        Value::Int(1)
+    );
+    assert_eq!(
+        e.invoke_instance(dir, "isDirectory", "()Z", &[])
+            .expect("child dir preserved"),
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn create_temp_file_validates_prefix_and_never_collides_after_delete() {
+    let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut e = engine();
+    let dir = new_java_file(&mut e, "/t300_temp_dir");
+    assert_eq!(
+        e.invoke_instance(dir, "mkdirs", "()Z", &[])
+            .expect("mkdirs"),
+        Value::Int(1)
+    );
+
+    let short_pre = jstr(&mut e, "ab");
+    let res_short = e.invoke_static(
+        FILE,
+        "createTempFile",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;",
+        &[short_pre, Value::Null, Value::Obj(dir)],
+    );
+    assert_exc(res_short, "Ljava/lang/IllegalArgumentException;");
+
+    let slash_pre = jstr(&mut e, "a/bc");
+    let res_slash = e.invoke_static(
+        FILE,
+        "createTempFile",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;",
+        &[slash_pre, Value::Null, Value::Obj(dir)],
+    );
+    assert_exc(res_slash, "Ljava/io/IOException;");
+
+    let pre = jstr(&mut e, "tmp");
+    let suf = jstr(&mut e, ".dat");
+    let f1 = as_obj(
+        e.invoke_static(
+            FILE,
+            "createTempFile",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;",
+            &[pre.clone(), suf.clone(), Value::Obj(dir)],
+        )
+        .expect("createTempFile 1"),
+    );
+    let f2 = as_obj(
+        e.invoke_static(
+            FILE,
+            "createTempFile",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;",
+            &[pre.clone(), suf.clone(), Value::Obj(dir)],
+        )
+        .expect("createTempFile 2"),
+    );
+    let p2_val = e
+        .invoke_instance(f2, "getPath", "()Ljava/lang/String;", &[])
+        .expect("f2.getPath");
+    let p2 = as_str(&e, p2_val);
+    // Write a payload to f2, delete f1, then allocate f3 and ensure f2 is not overwritten.
+    let fos = e
+        .heap
+        .alloc_instance(FOS.to_string(), Vec::new())
+        .expect("alloc FOS");
+    e.invoke_instance(fos, "<init>", "(Ljava/io/File;)V", &[Value::Obj(f2)])
+        .expect("FOS.<init>");
+    let (_, payload) = byte_buf(&mut e, b"keep-me");
+    e.invoke_instance(fos, "write", "([B)V", &[payload])
+        .expect("FOS.write");
+    e.invoke_instance(fos, "close", "()V", &[])
+        .expect("FOS.close");
+
+    assert_eq!(
+        e.invoke_instance(f1, "delete", "()Z", &[])
+            .expect("delete f1"),
+        Value::Int(1)
+    );
+    let f3 = as_obj(
+        e.invoke_static(
+            FILE,
+            "createTempFile",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;",
+            &[pre, suf, Value::Obj(dir)],
+        )
+        .expect("createTempFile 3"),
+    );
+    let p3_val = e
+        .invoke_instance(f3, "getPath", "()Ljava/lang/String;", &[])
+        .expect("f3.getPath");
+    let p3 = as_str(&e, p3_val);
+    assert_ne!(p2, p3, "temp file path must not collide after deletion");
+    assert_eq!(
+        e.invoke_instance(f2, "length", "()J", &[])
+            .expect("f2.length"),
+        Value::Long(7)
+    );
+}
+
+#[test]
+fn os_open_dup_and_dup2_enforce_fd_limit() {
+    let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut e = engine();
+    let dir = new_java_file(&mut e, "/t300_fdcap");
+    assert_eq!(
+        e.invoke_instance(dir, "mkdirs", "()Z", &[])
+            .expect("mkdirs"),
+        Value::Int(1)
+    );
+
+    let path = jstr(&mut e, "/t300_fdcap/f.bin");
+    let open_flags = 2 | 0o100 | 0o1000;
+    let first_fd = as_obj(
+        e.invoke_static(
+            ANDROID_OS,
+            "open",
+            "(Ljava/lang/String;II)Ljava/io/FileDescriptor;",
+            &[path.clone(), Value::Int(open_flags), Value::Int(0o600)],
+        )
+        .expect("Os.open first"),
+    );
+
+    // Out-of-range dup2 target fails with EBADF (9).
+    let bad_dup2 = e.invoke_static(
+        ANDROID_OS,
+        "dup2",
+        "(Ljava/io/FileDescriptor;I)Ljava/io/FileDescriptor;",
+        &[Value::Obj(first_fd), Value::Int(1024)],
+    );
+    assert_errno(&e, bad_dup2, 9);
+
+    let mut fds = vec![first_fd];
+    for _ in 1..1024 {
+        let fd = as_obj(
+            e.invoke_static(
+                ANDROID_OS,
+                "dup",
+                "(Ljava/io/FileDescriptor;)Ljava/io/FileDescriptor;",
+                &[Value::Obj(first_fd)],
+            )
+            .expect("Os.dup within limit"),
+        );
+        fds.push(fd);
+    }
+
+    // 1025th descriptor via dup or open fails with EMFILE (24).
+    let dup_over = e.invoke_static(
+        ANDROID_OS,
+        "dup",
+        "(Ljava/io/FileDescriptor;)Ljava/io/FileDescriptor;",
+        &[Value::Obj(first_fd)],
+    );
+    assert_errno(&e, dup_over, 24);
+
+    let open_over = e.invoke_static(
+        ANDROID_OS,
+        "open",
+        "(Ljava/lang/String;II)Ljava/io/FileDescriptor;",
+        &[path, Value::Int(0), Value::Int(0)],
+    );
+    assert_errno(&e, open_over, 24);
+
+    for fd in fds {
+        e.invoke_static(
+            ANDROID_OS,
+            "close",
+            "(Ljava/io/FileDescriptor;)V",
+            &[Value::Obj(fd)],
+        )
+        .expect("Os.close");
+    }
+}
