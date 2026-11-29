@@ -1954,70 +1954,47 @@ mod tests {
         assert_eq!(bytes, vec![3, 4, 3, 4], "remaining moved to the front");
     }
 
-    #[test]
-    fn char_buffer_char_sequence_marks_hash_compare_and_readonly() {
-        let mut vm = Engine::new(Vec::new(), VmConfig::default());
-        let src = jstr(&mut vm, "abcdef").unwrap();
-        let wrapped = static_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "wrap",
-            "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;",
-            &[src],
-        )
-        .unwrap()
-        .unwrap();
+    fn cb_call(vm: &mut Engine, cb: ObjRef, name: &str, sig: &str, args: &[Value]) -> Value {
+        instance_intrinsic(vm, CHAR_BUFFER, name, sig, cb, args)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn cb_wrap(vm: &mut Engine, s: &str) -> ObjRef {
+        let src = jstr(vm, s).unwrap();
+        let sig = "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;";
+        let wrapped = static_intrinsic(vm, CHAR_BUFFER, "wrap", sig, &[src])
+            .unwrap()
+            .unwrap();
         let Value::Obj(cb) = wrapped else {
             panic!("expected CharBuffer");
         };
-        let ro = instance_intrinsic(&mut vm, CHAR_BUFFER, "isReadOnly", "()Z", cb, &[])
-            .unwrap()
-            .unwrap();
-        assert_eq!(ro, Value::Int(1));
-        let ha = instance_intrinsic(&mut vm, CHAR_BUFFER, "hasArray", "()Z", cb, &[])
-            .unwrap()
-            .unwrap();
-        assert_eq!(ha, Value::Int(0));
-        let put_res = instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "put",
-            "(C)Ljava/nio/CharBuffer;",
-            cb,
-            &[Value::Int('z' as i32)],
-        );
+        cb
+    }
+
+    #[test]
+    fn char_buffer_char_sequence_marks_hash_compare_and_readonly() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let cb = cb_wrap(&mut vm, "abcdef");
+        assert_eq!(cb_call(&mut vm, cb, "isReadOnly", "()Z", &[]), Value::Int(1));
+        assert_eq!(cb_call(&mut vm, cb, "hasArray", "()Z", &[]), Value::Int(0));
+        let put_sig = "(C)Ljava/nio/CharBuffer;";
+        let put_arg = [Value::Int('z' as i32)];
+        let put_res = instance_intrinsic(&mut vm, CHAR_BUFFER, "put", put_sig, cb, &put_arg);
         assert!(matches!(
             put_res,
             Err(VmExit::Exception(t)) if t.class == "Ljava/nio/ReadOnlyBufferException;"
         ));
 
         // Window pos=2, limit=5 -> remaining="cde" (length=3).
-        instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "position",
-            "(I)Ljava/nio/Buffer;",
-            cb,
-            &[Value::Int(2)],
-        )
-        .unwrap();
-        instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "limit",
-            "(I)Ljava/nio/Buffer;",
-            cb,
-            &[Value::Int(5)],
-        )
-        .unwrap();
-        let len = instance_intrinsic(&mut vm, CHAR_BUFFER, "length", "()I", cb, &[])
-            .unwrap()
-            .unwrap();
-        assert_eq!(len, Value::Int(3));
-        let c0 = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(0)])
-            .unwrap()
-            .unwrap();
-        assert_eq!(c0, Value::Int('c' as i32));
+        let buf_sig = "(I)Ljava/nio/Buffer;";
+        cb_call(&mut vm, cb, "position", buf_sig, &[Value::Int(2)]);
+        cb_call(&mut vm, cb, "limit", buf_sig, &[Value::Int(5)]);
+        assert_eq!(cb_call(&mut vm, cb, "length", "()I", &[]), Value::Int(3));
+        assert_eq!(
+            cb_call(&mut vm, cb, "charAt", "(I)C", &[Value::Int(0)]),
+            Value::Int('c' as i32)
+        );
         let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &[Value::Int(3)]);
         assert!(matches!(
             oob,
@@ -2025,92 +2002,35 @@ mod tests {
         ));
 
         // subSequence(1, 3) returns a CharBuffer viewing "de".
-        let sub_val = instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "subSequence",
-            "(II)Ljava/nio/CharBuffer;",
-            cb,
-            &[Value::Int(1), Value::Int(3)],
-        )
-        .unwrap()
-        .unwrap();
+        let sub_sig = "(II)Ljava/nio/CharBuffer;";
+        let sub_args = [Value::Int(1), Value::Int(3)];
+        let sub_val = cb_call(&mut vm, cb, "subSequence", sub_sig, &sub_args);
         let Value::Obj(sub) = sub_val else {
             panic!("subSequence must return CharBuffer");
         };
         assert_eq!(vm.heap.class_of(sub).unwrap(), CHAR_BUFFER);
-        let sub_str_val = instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "toString",
-            "()Ljava/lang/String;",
-            sub,
-            &[],
-        )
-        .unwrap()
-        .unwrap();
+        let sub_str_val = cb_call(&mut vm, sub, "toString", "()Ljava/lang/String;", &[]);
         let Value::Obj(sub_str) = sub_str_val else {
             panic!("expected String");
         };
         assert_eq!(vm.heap.as_str(sub_str).unwrap(), "de");
 
         // equals/hashCode/compareTo agree across different backing layouts.
-        let de_s = jstr(&mut vm, "de").unwrap();
-        let de_val = static_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "wrap",
-            "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;",
-            &[de_s],
-        )
-        .unwrap()
-        .unwrap();
-        let Value::Obj(de_cb) = de_val else {
-            panic!("expected CharBuffer");
-        };
-        let eq = instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "equals",
-            "(Ljava/lang/Object;)Z",
-            sub,
-            &[Value::Obj(de_cb)],
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(eq, Value::Int(1));
-        let h1 = instance_intrinsic(&mut vm, CHAR_BUFFER, "hashCode", "()I", sub, &[])
-            .unwrap()
-            .unwrap();
-        let h2 = instance_intrinsic(&mut vm, CHAR_BUFFER, "hashCode", "()I", de_cb, &[])
-            .unwrap()
-            .unwrap();
+        let de_cb = cb_wrap(&mut vm, "de");
+        let eq_sig = "(Ljava/lang/Object;)Z";
+        assert_eq!(cb_call(&mut vm, sub, "equals", eq_sig, &[Value::Obj(de_cb)]), Value::Int(1));
+        let h1 = cb_call(&mut vm, sub, "hashCode", "()I", &[]);
+        let h2 = cb_call(&mut vm, de_cb, "hashCode", "()I", &[]);
         assert_eq!(h1, h2);
-        let cmp = instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "compareTo",
-            "(Ljava/nio/CharBuffer;)I",
-            cb,
-            &[Value::Obj(de_cb)],
-        )
-        .unwrap()
-        .unwrap();
+        let cmp_sig = "(Ljava/nio/CharBuffer;)I";
+        let cmp = cb_call(&mut vm, cb, "compareTo", cmp_sig, &[Value::Obj(de_cb)]);
         assert!(cmp.as_int().unwrap() < 0, "\"cde\" < \"de\"");
 
         // Mark is discarded by flip/rewind/clear/position(<mark)/limit(<mark).
-        instance_intrinsic(&mut vm, CHAR_BUFFER, "mark", "()Ljava/nio/Buffer;", cb, &[]).unwrap();
-        instance_intrinsic(
-            &mut vm,
-            CHAR_BUFFER,
-            "position",
-            "(I)Ljava/nio/Buffer;",
-            cb,
-            &[Value::Int(1)],
-        )
-        .unwrap();
-        let reset_res =
-            instance_intrinsic(&mut vm, CHAR_BUFFER, "reset", "()Ljava/nio/Buffer;", cb, &[]);
+        let noarg_buf = "()Ljava/nio/Buffer;";
+        cb_call(&mut vm, cb, "mark", noarg_buf, &[]);
+        cb_call(&mut vm, cb, "position", buf_sig, &[Value::Int(1)]);
+        let reset_res = instance_intrinsic(&mut vm, CHAR_BUFFER, "reset", noarg_buf, cb, &[]);
         assert!(matches!(
             reset_res,
             Err(VmExit::Exception(t)) if t.class == "Ljava/nio/InvalidMarkException;"
