@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795963763478,
+  "lastUpdate": 1795994900412,
   "repoUrl": "https://github.com/nadabgfccvd/RustyDroid",
   "entries": {
     "rd-dex parse tables": [
@@ -8151,6 +8151,42 @@ window.BENCHMARK_DATA = {
             "name": "parse_field_ids_20k",
             "value": 3496,
             "range": "± 12",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "117041552+nadabgfccvd@users.noreply.github.com",
+            "name": "nadabgfccvd",
+            "username": "nadabgfccvd"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "02ff8a395c3b2959b40a67a1a0f74e2aa8a64633",
+          "message": "fix: harden regex, formatting, VFS, SQLite, NIO, NDK printf, perf gate, and CI docs parity (#679)\n\n* fix: harden regex, formatting, VFS, SQLite, NIO, NDK printf, perf gate, and CI docs parity\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: resolve test borrow error in file_300 and rustfmt formatting in jnio/jsqlite\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n* fix: check root guard before directory-emptiness in os_rename and size UTF-16 budget in jregex_374 test\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>\n\n---------\n\nCo-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>",
+          "timestamp": "2026-11-29T20:27:42-03:00",
+          "tree_id": "98bd313ed9b58f164f230c8e66760c15f4be6a9c",
+          "url": "https://github.com/nadabgfccvd/RustyDroid/commit/02ff8a395c3b2959b40a67a1a0f74e2aa8a64633"
+        },
+        "date": 1795994898436,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "parse_method_ids_20k",
+            "value": 3341,
+            "range": "± 84",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "parse_field_ids_20k",
+            "value": 3338,
+            "range": "± 84",
             "unit": "ns/iter"
           }
         ]
