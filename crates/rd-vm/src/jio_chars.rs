@@ -691,8 +691,26 @@ fn rput(vm: &mut Engine, r: ObjRef, st: RState) {
     vm.fw.io_chars.readers.insert(r, st);
 }
 
+/// Maximum depth of nested host `Reader` wrappers drained by `load`.
+const MAX_READER_CHAIN_DEPTH: usize = 64;
+
 /// Drains the reader's source into `chars` on first use.
 fn load(vm: &mut Engine, recv: ObjRef) -> Result<RState, VmExit> {
+    let mut visited = Vec::new();
+    load_depth(vm, recv, &mut visited)
+}
+
+fn load_depth(vm: &mut Engine, recv: ObjRef, visited: &mut Vec<ObjRef>) -> Result<RState, VmExit> {
+    if visited.contains(&recv) {
+        return Err(exc("Ljava/io/IOException;", "Cyclic Reader chain"));
+    }
+    if visited.len() >= MAX_READER_CHAIN_DEPTH {
+        return Err(exc(
+            "Ljava/io/IOException;",
+            "Reader chain exceeds maximum nesting depth",
+        ));
+    }
+    visited.push(recv);
     let mut st =
         rget(vm, recv).ok_or_else(|| exc("Ljava/io/IOException;", "reader not initialised"))?;
     if st.closed {
@@ -705,7 +723,7 @@ fn load(vm: &mut Engine, recv: ObjRef) -> Result<RState, VmExit> {
         Source::Text => {}
         Source::Reader(inner) => {
             if rget(vm, inner).is_some() {
-                let ist = load(vm, inner)?;
+                let ist = load_depth(vm, inner, visited)?;
                 st.chars = ist.chars[ist.pos..].to_vec();
                 let mut ist2 = ist;
                 ist2.pos = ist2.chars.len();
@@ -1719,5 +1737,79 @@ mod data_input_stream_tests {
         let d = data_in(&mut vm, vec![9]);
         assert_eq!(call(&mut vm, d, "read", "()I").unwrap(), Value::Int(9));
         assert_eq!(call(&mut vm, d, "read", "()I").unwrap(), Value::Int(-1));
+    }
+
+    fn alloc_reader(vm: &mut Engine, cls: &str) -> ObjRef {
+        let r = vm.heap.alloc_instance(cls.to_string(), vec![]);
+        r.unwrap()
+    }
+
+    #[test]
+    fn cyclic_and_overly_deep_reader_chains_throw_io_exception() {
+        let mut vm = Engine::new(vec![], Default::default());
+        let a = alloc_reader(&mut vm, BR);
+        let b = alloc_reader(&mut vm, BR);
+        rput(
+            &mut vm,
+            a,
+            RState {
+                source: Source::Reader(b),
+                chars: Vec::new(),
+                pos: 0,
+                mark: 0,
+                loaded: false,
+                closed: false,
+            },
+        );
+        rput(
+            &mut vm,
+            b,
+            RState {
+                source: Source::Reader(a),
+                chars: Vec::new(),
+                pos: 0,
+                mark: 0,
+                loaded: false,
+                closed: false,
+            },
+        );
+        assert!(matches!(
+            load(&mut vm, a),
+            Err(VmExit::Exception(t)) if t.class == "Ljava/io/IOException;"
+        ));
+
+        let mut cur = alloc_reader(&mut vm, SR);
+        rput(
+            &mut vm,
+            cur,
+            RState {
+                source: Source::Text,
+                chars: vec![u16::from(b'x')],
+                pos: 0,
+                mark: 0,
+                loaded: true,
+                closed: false,
+            },
+        );
+        for _ in 0..=MAX_READER_CHAIN_DEPTH {
+            let wrap = alloc_reader(&mut vm, BR);
+            rput(
+                &mut vm,
+                wrap,
+                RState {
+                    source: Source::Reader(cur),
+                    chars: Vec::new(),
+                    pos: 0,
+                    mark: 0,
+                    loaded: false,
+                    closed: false,
+                },
+            );
+            cur = wrap;
+        }
+        assert!(matches!(
+            load(&mut vm, cur),
+            Err(VmExit::Exception(t)) if t.class == "Ljava/io/IOException;"
+        ));
     }
 }

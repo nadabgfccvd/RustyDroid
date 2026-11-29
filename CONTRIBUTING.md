@@ -21,7 +21,10 @@ code → CI). That's a feature, not a bug — and it applies to contributions to
 2. **Compatibility beats elegance** — when in doubt, choose what keeps a real APK running
 3. **Zero copied code** from ATL/Robolectric (conceptual inspiration only)
 4. **Moto E5 floor is a contract** — any feature must fit the `moto-e5` performance
-   budgets; blowing a budget is a release-blocking bug
+   budgets; blowing a budget is a release-blocking bug *(note: the CI/release
+   `golden-perf` job currently runs with a temporary `continue-on-error: true`
+   waiver while cold-start latency is brought back under the 1500 ms floor; see
+   `.github/workflows/ci.yml`)*
 5. **Feature-gated everything** — each checklist module is a Cargo feature; the minimal
    build must compile without any optional module
 
@@ -36,7 +39,15 @@ code → CI). That's a feature, not a bug — and it applies to contributions to
 ### Submit code
 1. Fork + branch (`feat/my-feature`, `fix/my-fix`, `docs/my-docs`)
 2. Follow **Conventional Commits** (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`…)
-3. Rust code: `cargo fmt` + `cargo clippy -- -D warnings` clean
+3. Run the local checks enforced in `.github/workflows/ci.yml`:
+   - `cargo fmt --all -- --check`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+   - `cargo test --workspace` (and feature gates such as `--no-default-features` / `--all-features` on `rd-engine-registry`, `--features native`, `--features jit`, `--features wasm-engine` when touching those subsystems)
+   - `cargo deny --locked check advisories bans licenses sources`
+   - Regenerate/verify generated docs when changing compatibility or engine registry data:
+     `cargo xtask compat-report`, `cargo xtask engine-report`, `cargo xtask engine-spec`
+   - For parser/VM boundary changes, see [`docs/FUZZING.md`](./docs/FUZZING.md)
 4. Every new module: unit tests + integration tests with real fixtures
 5. No `unsafe` outside `rd-ndk`/`rd-jni` (`unsafe_code = "forbid"` is enforced at workspace level; any `unsafe` in `rd-jni`/`rd-ndk` requires an ADR note)
 6. PR template filled — done!
@@ -77,7 +88,10 @@ e **revisão humana é obrigatória** antes do merge.
    estruturado e entra na `compat-matrix.md`
 2. **Compatibilidade > elegância**
 3. **Zero código copiado** de ATL/Robolectric
-4. **Piso Moto E5 é contrato** — estourou budget = bug bloqueante
+4. **Piso Moto E5 é contrato** — estourou budget = bug bloqueante *(nota: o job
+   `golden-perf` no CI/release roda temporariamente com `continue-on-error: true`
+   enquanto a latência de cold-start volta ao piso de 1500 ms; ver
+   `.github/workflows/ci.yml`)*
 5. **Tudo com feature-gates** — build mínimo compila sem nenhum módulo opcional
 
 ## 📋 Como contribuir
@@ -85,7 +99,12 @@ e **revisão humana é obrigatória** antes do merge.
 - **API faltando?** Abra uma issue **`compat-gap`** (template pronto) — ela
   alimenta a matriz de compatibilidade (`docs/compat-matrix.md`,
   regenerada e verificada no CI por `cargo xtask compat-report`)
-- **Código:** Conventional Commits + `cargo fmt` + `clippy` limpo + testes
+- **Código:** Conventional Commits + checagens do CI (`cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`,
+  `cargo test --workspace`, `cargo deny --locked check advisories bans licenses sources`,
+  `cargo xtask compat-report` / `engine-report` / `engine-spec` quando aplicável,
+  e [`docs/FUZZING.md`](./docs/FUZZING.md) para parsers/limites da VM)
 - **Anti-regressão:** CI verde e baselines de performance e de teste
   preservadas (o RD Sentinel foi retirado; ver ADR 010)
 - **Decisões de arquitetura:** ADR antes do PR de código

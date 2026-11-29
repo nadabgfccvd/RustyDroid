@@ -325,6 +325,21 @@ fn inc32(mut ctr: [u8; 16]) -> [u8; 16] {
     ctr
 }
 
+fn inc128(ctr: [u8; 16]) -> [u8; 16] {
+    u128::from_be_bytes(ctr).wrapping_add(1).to_be_bytes()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn gcm_j0(iv: &[u8], h: &[u8; 16]) -> [u8; 16] {
     if iv.len() == 12 {
         let mut j = [0u8; 16];
@@ -900,7 +915,7 @@ fn cipher_crypt(vm: &Engine, recv: ObjRef, input: &[u8]) -> Result<Vec<u8>, VmEx
                 block[..chunk.len()].copy_from_slice(chunk);
                 xor16(&mut block, &ks);
                 out.extend_from_slice(&block[..chunk.len()]);
-                ctr = inc32(ctr);
+                ctr = inc128(ctr);
             }
             Ok(out)
         }
@@ -925,7 +940,7 @@ fn cipher_crypt(vm: &Engine, recv: ObjRef, input: &[u8]) -> Result<Vec<u8>, VmEx
                 }
                 let (ct, given_tag) = input.split_at(input.len() - tag_len);
                 let expect = gcm_tag(&key, &iv, &aad, ct);
-                if expect[..tag_len] != *given_tag {
+                if !ct_eq(&expect[..tag_len], given_tag) {
                     return Err(exc("Ljavax/crypto/AEADBadTagException;", "tag inválida"));
                 }
                 Ok(gcm_crypt(&key, &iv, ct))
@@ -1056,11 +1071,13 @@ pub(crate) fn static_intrinsic(
         (MESSAGE_DIGEST, "isEqual") => {
             let a = args.first().map(|v| bytes_of(vm, v)).unwrap_or_default();
             let b = args.get(1).map(|v| bytes_of(vm, v)).unwrap_or_default();
-            Value::Int((a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)) as i32)
+            Value::Int(i32::from(ct_eq(&a, &b)))
         }
         _ => return Ok(None),
     }))
 }
+
+const MAX_SEED_BYTES: usize = 16 * 1024 * 1024;
 
 /// Extracts the byte-slice argument of `update/doFinal/digest` style
 /// calls: ([B), ([BII) or a ByteBuffer.
@@ -1089,32 +1106,60 @@ fn clone_buffered_crypto(vm: &mut Engine, recv_class: &str, recv: ObjRef) -> Res
     Ok(Value::Obj(copy))
 }
 
-fn sig_bytes(vm: &Engine, args: &[Value], sig: &str) -> Option<Vec<u8>> {
-    let first = args.first()?;
+fn sig_bytes(vm: &mut Engine, args: &[Value], sig: &str) -> Result<Option<Vec<u8>>, VmExit> {
+    if sig == "(B)V" {
+        return Ok(None);
+    }
+    let Some(first) = args.first() else {
+        return Ok(None);
+    };
     if sig.contains("II") {
+        if matches!(first, Value::Null) {
+            return Err(exc(
+                "Ljava/lang/IllegalArgumentException;",
+                "input buffer null",
+            ));
+        }
         let all = bytes_of(vm, first);
+        let cap = all.len();
         let off = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
         let len = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
-        return Some(checked_byte_slice(&all, off, len).unwrap_or_default());
+        let slice = checked_byte_slice(&all, off, len).ok_or_else(|| {
+            exc(
+                "Ljava/lang/IllegalArgumentException;",
+                format!("offset/length out of bounds (off={off}, len={len}, cap={cap})"),
+            )
+        })?;
+        return Ok(Some(slice));
     }
     if let Value::Obj(o) = first {
-        if vm.heap.as_array_elems(*o).is_ok() {
-            return Some(bytes_of(vm, first));
+        let o = *o;
+        if vm.heap.as_array_elems(o).is_ok() {
+            return Ok(Some(bytes_of(vm, first)));
         }
-        if let Ok(Value::Obj(arr)) = vm.heap.get_field(*o, "bb_arr") {
-            let pos = match vm.heap.get_field(*o, "bb_pos") {
+        if let Ok(Value::Obj(arr)) = vm.heap.get_field(o, "bb_arr") {
+            let base = match vm.heap.get_field(o, "bb_off") {
                 Ok(Value::Int(i)) => i.max(0) as usize,
                 _ => 0,
             };
-            let lim = match vm.heap.get_field(*o, "bb_lim") {
+            let pos = match vm.heap.get_field(o, "bb_pos") {
+                Ok(Value::Int(i)) => i.max(0) as usize,
+                _ => 0,
+            };
+            let lim = match vm.heap.get_field(o, "bb_lim") {
                 Ok(Value::Int(i)) => i.max(0) as usize,
                 _ => usize::MAX,
             };
             let all = bytes_of(vm, &Value::Obj(arr));
-            return Some(all.get(pos..lim.min(all.len())).unwrap_or(&[]).to_vec());
+            let lim_clamped = lim.min(all.len().saturating_sub(base));
+            let start = base.saturating_add(pos).min(all.len());
+            let end = base.saturating_add(lim_clamped).min(all.len());
+            let out = all.get(start..end).unwrap_or(&[]).to_vec();
+            put(vm, o, "bb_pos", Value::Int(lim_clamped as i32))?;
+            return Ok(Some(out));
         }
     }
-    Some(bytes_of(vm, first))
+    Ok(Some(bytes_of(vm, first)))
 }
 
 pub(crate) fn instance_intrinsic(
@@ -1149,12 +1194,31 @@ pub(crate) fn instance_intrinsic(
                 Value::Null
             }
             "generateSeed" => {
-                let n = args
-                    .first()
-                    .and_then(|v| v.as_int().ok())
-                    .unwrap_or(0)
-                    .max(0) as usize;
-                byte_array(vm, &os_random(n)?)?
+                let raw = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                if raw < 0 {
+                    return Err(exc(
+                        "Ljava/lang/IllegalArgumentException;",
+                        "numBytes must be non-negative",
+                    ));
+                }
+                let n = raw as usize;
+                if n > MAX_SEED_BYTES {
+                    return Err(exc(
+                        "Ljava/lang/OutOfMemoryError;",
+                        "SecureRandom.generateSeed exceeds maximum seed size",
+                    ));
+                }
+                let arr = vm
+                    .heap
+                    .alloc_array_zeroed(ElemKind::Int, n, "[B")
+                    .map_err(crate::err::oom_throwable)?;
+                let rnd = os_random(n)?;
+                if let Ok(elems) = vm.heap.array_elems_mut(arr) {
+                    for (slot, b) in elems.iter_mut().zip(rnd.iter()) {
+                        *slot = Value::Int(*b as i8 as i32);
+                    }
+                }
+                Value::Obj(arr)
             }
             // Métodos herdados de java.util.Random, sobre bytes do SO.
             "nextInt" if sig == "()I" => Value::Int(os_u32(vm)? as i32),
@@ -1283,7 +1347,7 @@ pub(crate) fn instance_intrinsic(
             }
             "update" => {
                 let mut buf = buf_get(vm, recv);
-                if let Some(b) = sig_bytes(vm, args, sig) {
+                if let Some(b) = sig_bytes(vm, args, sig)? {
                     buf.extend_from_slice(&b);
                 } else if let Some(v) = args.first().and_then(|v| v.as_int().ok()) {
                     buf.push(v as u8);
@@ -1294,7 +1358,7 @@ pub(crate) fn instance_intrinsic(
             "doFinal" => {
                 let mut buf = buf_get(vm, recv);
                 if !args.is_empty() {
-                    if let Some(b) = sig_bytes(vm, args, sig) {
+                    if let Some(b) = sig_bytes(vm, args, sig)? {
                         buf.extend_from_slice(&b);
                     }
                 }
@@ -1374,7 +1438,7 @@ pub(crate) fn instance_intrinsic(
                 let mut buf = buf_get(vm, recv);
                 if sig == "(B)V" {
                     buf.push(args.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u8);
-                } else if let Some(b) = sig_bytes(vm, args, sig) {
+                } else if let Some(b) = sig_bytes(vm, args, sig)? {
                     buf.extend_from_slice(&b);
                 }
                 buf_set(vm, recv, &buf)?;
@@ -1396,7 +1460,7 @@ pub(crate) fn instance_intrinsic(
                     return Ok(Some(Value::Int(out.len() as i32)));
                 }
                 if !args.is_empty() {
-                    if let Some(b) = sig_bytes(vm, args, sig) {
+                    if let Some(b) = sig_bytes(vm, args, sig)? {
                         buf.extend_from_slice(&b);
                     }
                 }
@@ -1455,7 +1519,7 @@ fn cipher_instance(
         }
         "updateAAD" => {
             let mut aad = buf_get_aad(vm, recv);
-            if let Some(b) = sig_bytes(vm, args, sig) {
+            if let Some(b) = sig_bytes(vm, args, sig)? {
                 aad.extend_from_slice(&b);
             }
             buf_set_aad(vm, recv, &aad)?;
@@ -1463,7 +1527,7 @@ fn cipher_instance(
         }
         "update" => {
             let mut buf = buf_get(vm, recv);
-            if let Some(b) = sig_bytes(vm, args, sig) {
+            if let Some(b) = sig_bytes(vm, args, sig)? {
                 buf.extend_from_slice(&b);
             }
             buf_set(vm, recv, &buf)?;
@@ -1477,7 +1541,7 @@ fn cipher_instance(
             let mut buf = buf_get(vm, recv);
             if !args.is_empty() {
                 if sig == "([B)[B" || sig.contains("II") {
-                    if let Some(b) = sig_bytes(vm, args, sig) {
+                    if let Some(b) = sig_bytes(vm, args, sig)? {
                         buf.extend_from_slice(&b);
                     }
                 } else if let Some(Value::Obj(dst)) = args.first().cloned() {
@@ -1751,5 +1815,90 @@ mod tests {
             .unwrap();
         assert_eq!(bytes_of(&vm, &d_orig), sha256(b"ab"));
         assert_eq!(bytes_of(&vm, &d_clone), sha256(b"abc"));
+    }
+
+    #[test]
+    fn sig_bytes_respects_sliced_bytebuffer_offset_and_rejects_bad_ranges() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let backing = byte_array(&mut vm, b"XX_abc_YY").unwrap();
+        let bb = vm
+            .heap
+            .alloc_instance("Ljava/nio/ByteBuffer;".to_string(), Vec::new())
+            .unwrap();
+        put(&mut vm, bb, "bb_arr", backing).unwrap();
+        put(&mut vm, bb, "bb_off", Value::Int(2)).unwrap();
+        put(&mut vm, bb, "bb_pos", Value::Int(1)).unwrap();
+        put(&mut vm, bb, "bb_lim", Value::Int(4)).unwrap();
+
+        let md = get_instance(&mut vm, MESSAGE_DIGEST, "SHA-256");
+        instance_intrinsic(
+            &mut vm,
+            MESSAGE_DIGEST,
+            "update",
+            "(Ljava/nio/ByteBuffer;)V",
+            md,
+            &[Value::Obj(bb)],
+        )
+        .unwrap();
+        assert_eq!(geti(&vm, bb, "bb_pos", -1), 4);
+        let res = instance_intrinsic(&mut vm, MESSAGE_DIGEST, "digest", "()[B", md, &[]);
+        let digest = res.unwrap().unwrap();
+        assert_eq!(bytes_of(&vm, &digest), sha256(b"abc"));
+
+        // Invalid (off, len) must throw instead of silently hashing 0 bytes.
+        let data = byte_array(&mut vm, b"abcd").unwrap();
+        let bad = instance_intrinsic(
+            &mut vm,
+            MESSAGE_DIGEST,
+            "update",
+            "([BII)V",
+            md,
+            &[data, Value::Int(3), Value::Int(5)],
+        );
+        assert!(matches!(
+            bad,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+        ));
+    }
+
+    #[test]
+    fn secure_random_generate_seed_bounds_and_ctr_inc128_carry() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let sr = vm
+            .heap
+            .alloc_instance(SECURE_RANDOM.to_string(), Vec::new())
+            .unwrap();
+        let neg = instance_intrinsic(
+            &mut vm,
+            SECURE_RANDOM,
+            "generateSeed",
+            "(I)[B",
+            sr,
+            &[Value::Int(-1)],
+        );
+        assert!(matches!(
+            neg,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IllegalArgumentException;"
+        ));
+        let huge = instance_intrinsic(
+            &mut vm,
+            SECURE_RANDOM,
+            "generateSeed",
+            "(I)[B",
+            sr,
+            &[Value::Int((MAX_SEED_BYTES + 1) as i32)],
+        );
+        assert!(matches!(
+            huge,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/lang/OutOfMemoryError;"
+        ));
+
+        // AES/CTR 128-bit counter must carry from byte 12 into byte 11.
+        let ctr = 0x0000_0000_FFFF_FFFFu128.to_be_bytes();
+        let next = 0x0000_0001_0000_0000u128.to_be_bytes();
+        assert_eq!(inc128(ctr), next);
+        assert!(ct_eq(b"same", b"same"));
+        assert!(!ct_eq(b"same", b"diff"));
+        assert!(!ct_eq(b"same", b"sam"));
     }
 }

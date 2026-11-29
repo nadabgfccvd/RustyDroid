@@ -2945,8 +2945,11 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
             Some(OBJECT)
         }
         "Ljavax/crypto/spec/SecretKeySpec;" | "Ljavax/crypto/spec/IvParameterSpec;" => Some(OBJECT),
-        // org.json host classes (jjson.rs)
-        "Lorg/json/JSONObject;" | "Lorg/json/JSONArray;" => Some(OBJECT),
+        // org.json host classes (org_json.rs)
+        "Lorg/json/JSONObject;"
+        | "Lorg/json/JSONArray;"
+        | "Lorg/json/JSONTokener;"
+        | "Lorg/json/JSONObject$Null;" => Some(OBJECT),
         // java.nio host classes (jnio.rs)
         "Ljava/nio/Buffer;" | "Ljava/nio/ByteOrder;" => Some(OBJECT),
         "Ljava/nio/ByteBuffer;" => Some(&["Ljava/nio/Buffer;", "Ljava/lang/Object;"]),

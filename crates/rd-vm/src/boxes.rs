@@ -116,7 +116,7 @@ pub(crate) fn host_static(
         (crate::jnio::BYTE_ORDER, "LITTLE_ENDIAN") => {
             Value::Obj(crate::jnio::byte_order_obj(vm, false)?)
         }
-        (crate::jjson::JSON_OBJECT, "NULL") => crate::jjson::null_value(vm)?,
+        (crate::org_json::JSON_OBJECT, "NULL") => crate::org_json::null_value(vm)?,
         // java.io.File path constants (Unix file system, as on Android).
         ("Ljava/io/File;", "separator") => {
             Value::Obj(crate::intrinsics::alloc_string(vm, "/".to_string())?)

@@ -647,11 +647,8 @@ fn call_static_intrinsic_rooted(
     if let Some(v) = crate::jnio::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
-    // javax.crypto / MessageDigest (jcrypto.rs) and org.json (jjson.rs)
+    // javax.crypto / MessageDigest (jcrypto.rs)
     if let Some(v) = crate::jcrypto::static_intrinsic(vm, class, name, sig, args)? {
-        return Ok(Some(v));
-    }
-    if let Some(v) = crate::jjson::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
     if let Some(v) = crate::jfile::static_intrinsic(vm, class, name, args)? {
@@ -6102,10 +6099,6 @@ fn instance_intrinsic_dispatch_full(
     }
     // javax.crypto / MessageDigest (jcrypto.rs)
     if let Some(v) = crate::jcrypto::instance_intrinsic(vm, recv_class, name, sig, recv, args)? {
-        return Ok(Some(v));
-    }
-    // org.json JSONObject/JSONArray (jjson.rs)
-    if let Some(v) = crate::jjson::instance_intrinsic(vm, recv_class, name, sig, recv, args)? {
         return Ok(Some(v));
     }
     // java.security.Permission / java.lang.RuntimePermission.

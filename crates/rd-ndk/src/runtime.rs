@@ -1227,7 +1227,9 @@ impl Runtime {
             }
             // stdio is a bounded sink: bytes are recorded (unformatted), never host I/O.
             "fprintf" | "vfprintf" | "fputs" | "puts" | "printf" | "vprintf" => {
-                let fmt_arg = if matches!(name, "puts" | "printf" | "vprintf") {
+                // `fputs(const char *s, FILE *stream)` passes the string in a[0];
+                // only `fprintf`/`vfprintf` pass `FILE *` in a[0] and `fmt` in a[1].
+                let fmt_arg = if matches!(name, "fputs" | "puts" | "printf" | "vprintf") {
                     a[0]
                 } else {
                     a[1]
@@ -2615,6 +2617,12 @@ for raw in sys.stdin:
             rt.libc("__memset_chk", &mk(vec![buf, 0x41, 16, 8, 0, 0])),
             Err(ref e) if e.code == "NATIVE_ABORT"
         ));
+
+        // fputs(const char *s, FILE *stream) reads s from a[0], not stream a[1].
+        let msg = rt.alloc_bytes(b"hello fputs\0")?;
+        let ret = rt.libc("fputs", &mk(vec![msg, 0xDEAD_BEEF, 0, 0, 0, 0]))?;
+        assert_eq!(ret.bits, b"hello fputs".len() as u64);
+        assert!(rt.logs.iter().any(|l| l.contains("hello fputs")));
         Ok(())
     }
 }

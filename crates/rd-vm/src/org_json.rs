@@ -28,12 +28,17 @@ use crate::err::{Throwable, VmExit};
 use crate::heap::ObjRef;
 use crate::value::Value;
 
-const JSON_OBJECT: &str = "Lorg/json/JSONObject;";
+pub(crate) const JSON_OBJECT: &str = "Lorg/json/JSONObject;";
 const JSON_ARRAY: &str = "Lorg/json/JSONArray;";
 const JSON_TOKENER: &str = "Lorg/json/JSONTokener;";
 const JSON_NULL: &str = "Lorg/json/JSONObject$Null;";
 const JSON_EXCEPTION: &str = "Lorg/json/JSONException;";
 const ITERATOR: &str = "Ljava/util/Iterator;";
+
+/// Upper bound on sparse `JSONArray.put(index, value)` padding to prevent host OOM.
+const MAX_JSON_ARRAY_INDEX: usize = 1_048_576;
+/// Upper bound on nested `Map`/`Collection` conversion depth in `from_value`.
+const MAX_CONVERT_DEPTH: usize = 64;
 
 /// Parsed documents, keyed by the host object that owns them (ADR 024 tables).
 #[derive(Debug, Default)]
@@ -181,22 +186,26 @@ fn new_array(vm: &mut Engine, v: serde_json::Value) -> Result<Value, VmExit> {
     Ok(Value::Obj(r))
 }
 
-/// JSON → guest value (`Value::Obj` for nested documents).
+fn box_val(vm: &mut Engine, cls: &str, v: Value) -> Result<Value, VmExit> {
+    Ok(Value::Obj(crate::boxes::box_value(vm, cls, v)?))
+}
+
+/// JSON → guest value (`Value::Obj` for nested documents and boxed primitives,
+/// matching `org.json`'s `Object`-returning `get`/`opt`/`remove` contracts).
 fn to_value(vm: &mut Engine, j: &serde_json::Value) -> Result<Value, VmExit> {
     Ok(match j {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Int(i32::from(*b)),
+        serde_json::Value::Null => null_value(vm)?,
+        serde_json::Value::Bool(b) => Value::Obj(crate::boxes::boolean_obj(vm, *b)?),
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 if let Ok(small) = i32::try_from(i) {
-                    Value::Int(small)
-                } else if let Some(l) = n.as_i64() {
-                    Value::Long(l)
+                    box_val(vm, "Ljava/lang/Integer;", Value::Int(small))?
                 } else {
-                    Value::Double(n.as_f64().unwrap_or(0.0))
+                    box_val(vm, "Ljava/lang/Long;", Value::Long(i))?
                 }
             } else {
-                Value::Double(n.as_f64().unwrap_or(0.0))
+                let d = n.as_f64().unwrap_or(0.0);
+                box_val(vm, "Ljava/lang/Double;", Value::Double(d))?
             }
         }
         serde_json::Value::String(s) => jstr(vm, s.clone())?,
@@ -220,17 +229,85 @@ fn number_from(_vm: &Engine, v: &Value) -> Option<serde_json::Number> {
 /// guest value → JSON. `as_bool` distinguishes `put(name, int)` (number) from
 /// `put(name, boolean)` (JSON boolean) — org.json's overloads differ there.
 fn from_value(vm: &Engine, v: &Value, as_bool: bool) -> serde_json::Value {
+    from_value_depth(vm, v, as_bool, 0)
+}
+
+fn from_value_depth(vm: &Engine, v: &Value, as_bool: bool, depth: usize) -> serde_json::Value {
     match v {
         Value::Null => serde_json::Value::Null,
         Value::Obj(r) => {
             if let Ok(s) = vm.heap.as_str(*r) {
                 return serde_json::Value::String(s.to_string());
             }
-            if vm.heap.class_of(*r).ok() == Some(JSON_NULL) {
+            let cls = vm.heap.class_of(*r).ok();
+            if cls == Some(JSON_NULL) {
                 return serde_json::Value::Null;
             }
             if let Some(d) = vm.fw.org_json.docs.get(r) {
                 return d.clone();
+            }
+            match cls {
+                Some("Ljava/lang/Boolean;") => {
+                    let field = vm.heap.get_field(*r, "value");
+                    let on = matches!(field, Ok(Value::Int(i)) if i != 0);
+                    return serde_json::Value::Bool(on);
+                }
+                Some("Ljava/lang/Byte;" | "Ljava/lang/Short;" | "Ljava/lang/Integer;") => {
+                    if let Ok(Value::Int(i)) = vm.heap.get_field(*r, "value") {
+                        return serde_json::Value::Number(serde_json::Number::from(i));
+                    }
+                }
+                Some("Ljava/lang/Long;") => {
+                    if let Ok(Value::Long(l)) = vm.heap.get_field(*r, "value") {
+                        return serde_json::Value::Number(serde_json::Number::from(l));
+                    }
+                }
+                Some("Ljava/lang/Float;") => {
+                    if let Ok(Value::Float(f)) = vm.heap.get_field(*r, "value") {
+                        if let Some(n) = serde_json::Number::from_f64(f64::from(f)) {
+                            return serde_json::Value::Number(n);
+                        }
+                        return serde_json::Value::Null;
+                    }
+                }
+                Some("Ljava/lang/Double;") => {
+                    if let Ok(Value::Double(d)) = vm.heap.get_field(*r, "value") {
+                        if let Some(n) = serde_json::Number::from_f64(d) {
+                            return serde_json::Value::Number(n);
+                        }
+                        return serde_json::Value::Null;
+                    }
+                }
+                Some("Ljava/lang/Character;") => {
+                    if let Ok(Value::Int(c)) = vm.heap.get_field(*r, "value") {
+                        let s = String::from_utf16_lossy(&[c as u16]);
+                        return serde_json::Value::String(s);
+                    }
+                }
+                _ => {}
+            }
+            if depth < MAX_CONVERT_DEPTH {
+                match vm.fw.objects.get(r) {
+                    Some(crate::framework::HostObj::Map { entries }) => {
+                        let mut map = serde_json::Map::new();
+                        for (k, val) in entries {
+                            if let Value::Obj(ko) = k {
+                                let raw = vm.heap.as_str(*ko).unwrap_or_default();
+                                let key = raw.to_string();
+                                map.insert(key, from_value_depth(vm, val, false, depth + 1));
+                            }
+                        }
+                        return serde_json::Value::Object(map);
+                    }
+                    Some(crate::framework::HostObj::List { elems }) => {
+                        let items = elems
+                            .iter()
+                            .map(|el| from_value_depth(vm, el, false, depth + 1))
+                            .collect();
+                        return serde_json::Value::Array(items);
+                    }
+                    _ => {}
+                }
             }
             serde_json::Value::String(String::new())
         }
@@ -323,6 +400,22 @@ fn as_boolean(j: &serde_json::Value) -> Result<bool, VmExit> {
 // JSONObject
 // ---------------------------------------------------------------------------
 
+/// Classes passed through unchanged by `JSONObject.wrap(Object)`.
+const WRAP_PASSTHROUGH: &[&str] = &[
+    JSON_OBJECT,
+    JSON_ARRAY,
+    JSON_NULL,
+    "Ljava/lang/String;",
+    "Ljava/lang/Boolean;",
+    "Ljava/lang/Byte;",
+    "Ljava/lang/Character;",
+    "Ljava/lang/Short;",
+    "Ljava/lang/Integer;",
+    "Ljava/lang/Long;",
+    "Ljava/lang/Float;",
+    "Ljava/lang/Double;",
+];
+
 fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<Value>, VmExit> {
     Ok(Some(match name {
         "numberToString" => {
@@ -341,10 +434,43 @@ fn object_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<V
         }
         "wrap" => {
             let inner = args.first().cloned().unwrap_or(Value::Null);
-            new_object(vm, from_value(vm, &inner, false))?
+            match inner {
+                Value::Null => null_value(vm)?,
+                Value::Obj(r) => {
+                    let cls = vm.heap.class_of(r).ok();
+                    let keep = cls.is_some_and(|c| WRAP_PASSTHROUGH.contains(&c));
+                    if keep {
+                        Value::Obj(r)
+                    } else {
+                        match from_value(vm, &Value::Obj(r), false) {
+                            v @ serde_json::Value::Object(_) => new_object(vm, v)?,
+                            v @ serde_json::Value::Array(_) => new_array(vm, v)?,
+                            other => to_value(vm, &other)?,
+                        }
+                    }
+                }
+                other => {
+                    let val = from_value(vm, &other, false);
+                    to_value(vm, &val)?
+                }
+            }
         }
         _ => return Ok(None),
     }))
+}
+
+/// Canonical `JSONObject.NULL` singleton, cached in `vm.statics`.
+pub(crate) fn null_value(vm: &mut Engine) -> Result<Value, VmExit> {
+    let key = (JSON_OBJECT.to_string(), "NULL".to_string());
+    if let Some(v) = vm.statics.get(&key).cloned() {
+        return Ok(v);
+    }
+    let r = vm
+        .heap
+        .alloc_instance(JSON_NULL.to_string(), Vec::new())
+        .map_err(crate::err::oom_throwable)?;
+    vm.statics.insert(key, Value::Obj(r));
+    Ok(Value::Obj(r))
 }
 
 /// `JSONObject.NULL`: a sentinel whose `toString` is `"null"`.
@@ -356,11 +482,7 @@ pub(crate) fn host_static(
     if owner != JSON_OBJECT || field != "NULL" {
         return Ok(None);
     }
-    let r = vm
-        .heap
-        .alloc_instance(JSON_NULL.to_string(), Vec::new())
-        .map_err(crate::err::oom_throwable)?;
-    Ok(Some(Value::Obj(r)))
+    Ok(Some(null_value(vm)?))
 }
 
 fn object_instance(
@@ -372,12 +494,33 @@ fn object_instance(
 ) -> Result<Option<Value>, VmExit> {
     // ---- constructors -----------------------------------------------------
     if name == "<init>" {
-        let doc = match args.first() {
-            Some(Value::Obj(_)) => {
-                let text = sval(vm, args.first()).unwrap_or_default();
-                parse_doc(&text)?
+        let doc = if sig.starts_with("(Ljava/util/Map;)") {
+            match args.first() {
+                Some(v @ Value::Obj(_)) => match from_value(vm, v, false) {
+                    obj @ serde_json::Value::Object(_) => obj,
+                    _ => serde_json::Value::Object(serde_json::Map::new()),
+                },
+                _ => serde_json::Value::Object(serde_json::Map::new()),
             }
-            _ => serde_json::Value::Object(serde_json::Map::new()),
+        } else if sig.starts_with("(Lorg/json/JSONTokener;)") {
+            let Some(Value::Obj(tok)) = args.first() else {
+                return Err(exc("JSONTokener is null"));
+            };
+            match tokener_next_json(vm, *tok) {
+                Some(obj @ serde_json::Value::Object(_)) => obj,
+                _ => return Err(exc("Value from JSONTokener is not a JSONObject")),
+            }
+        } else {
+            match args.first() {
+                Some(Value::Obj(_)) => {
+                    let text = sval(vm, args.first()).unwrap_or_default();
+                    match parse_doc(&text)? {
+                        obj @ serde_json::Value::Object(_) => obj,
+                        _ => return Err(exc("Value cannot be converted to JSONObject")),
+                    }
+                }
+                _ => serde_json::Value::Object(serde_json::Map::new()),
+            }
         };
         set_doc(vm, recv, doc);
         return Ok(Some(Value::Null));
@@ -405,46 +548,80 @@ fn object_instance(
         }
         "getInt" | "optInt" => {
             let key = sval(vm, args.first()).unwrap_or_default();
-            match obj.get(&key) {
-                Some(v) if !v.is_null() => Value::Int(as_int(v)?),
-                _ if name == "optInt" => Value::Int(int_arg(args, 1)),
-                _ => return Err(exc(format!("No value for {key}"))),
+            if name == "optInt" {
+                Value::Int(
+                    obj.get(&key)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_int(v).ok())
+                        .unwrap_or_else(|| int_arg(args, 1)),
+                )
+            } else {
+                match obj.get(&key) {
+                    Some(v) if !v.is_null() => Value::Int(as_int(v)?),
+                    _ => return Err(exc(format!("No value for {key}"))),
+                }
             }
         }
         "getLong" | "optLong" => {
             let key = sval(vm, args.first()).unwrap_or_default();
-            match obj.get(&key) {
-                Some(v) if !v.is_null() => Value::Long(as_long(v)?),
-                _ if name == "optLong" => Value::Long(
-                    args.get(1)
-                        .and_then(|v| match v {
-                            Value::Long(l) => Some(*l),
-                            Value::Int(i) => Some(i64::from(*i)),
-                            _ => None,
-                        })
-                        .unwrap_or(0),
-                ),
-                _ => return Err(exc(format!("No value for {key}"))),
+            if name == "optLong" {
+                let fallback = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::Long(l) => Some(*l),
+                        Value::Int(i) => Some(i64::from(*i)),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                Value::Long(
+                    obj.get(&key)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_long(v).ok())
+                        .unwrap_or(fallback),
+                )
+            } else {
+                match obj.get(&key) {
+                    Some(v) if !v.is_null() => Value::Long(as_long(v)?),
+                    _ => return Err(exc(format!("No value for {key}"))),
+                }
             }
         }
         "getDouble" | "optDouble" => {
             let key = sval(vm, args.first()).unwrap_or_default();
-            match obj.get(&key) {
-                Some(v) if !v.is_null() => Value::Double(as_double(v)?),
-                _ if name == "optDouble" => Value::Double(match args.get(1) {
+            if name == "optDouble" {
+                let fallback = match args.get(1) {
                     Some(Value::Double(d)) => *d,
                     Some(Value::Int(i)) => f64::from(*i),
                     _ => f64::NAN,
-                }),
-                _ => return Err(exc(format!("No value for {key}"))),
+                };
+                Value::Double(
+                    obj.get(&key)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_double(v).ok())
+                        .unwrap_or(fallback),
+                )
+            } else {
+                match obj.get(&key) {
+                    Some(v) if !v.is_null() => Value::Double(as_double(v)?),
+                    _ => return Err(exc(format!("No value for {key}"))),
+                }
             }
         }
         "getBoolean" | "optBoolean" => {
             let key = sval(vm, args.first()).unwrap_or_default();
-            match obj.get(&key) {
-                Some(v) if !v.is_null() => Value::Int(i32::from(as_boolean(v)?)),
-                _ if name == "optBoolean" => Value::Int(int_arg(args, 1)),
-                _ => return Err(exc(format!("No value for {key}"))),
+            if name == "optBoolean" {
+                Value::Int(
+                    obj.get(&key)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_boolean(v).ok())
+                        .map(i32::from)
+                        .unwrap_or_else(|| int_arg(args, 1)),
+                )
+            } else {
+                match obj.get(&key) {
+                    Some(v) if !v.is_null() => Value::Int(i32::from(as_boolean(v)?)),
+                    _ => return Err(exc(format!("No value for {key}"))),
+                }
             }
         }
         "get" => {
@@ -467,8 +644,8 @@ fn object_instance(
                 Some(serde_json::Value::Object(o)) => {
                     new_object(vm, serde_json::Value::Object(o.clone()))?
                 }
+                _ if name == "optJSONObject" => Value::Null,
                 Some(_) => return Err(exc(format!("Value {key} is not a JSONObject."))),
-                None if name == "optJSONObject" => Value::Null,
                 None => return Err(exc(format!("No value for {key}"))),
             }
         }
@@ -478,8 +655,8 @@ fn object_instance(
                 Some(serde_json::Value::Array(a)) => {
                     new_array(vm, serde_json::Value::Array(a.clone()))?
                 }
+                _ if name == "optJSONArray" => Value::Null,
                 Some(_) => return Err(exc(format!("Value {key} is not a JSONArray."))),
-                None if name == "optJSONArray" => Value::Null,
                 None => return Err(exc(format!("No value for {key}"))),
             }
         }
@@ -497,20 +674,13 @@ fn object_instance(
         "keys" | "names" => {
             let names: Vec<String> = obj.keys().cloned().collect();
             if name == "names" {
-                let mut elems = Vec::with_capacity(names.len());
-                for n in &names {
-                    elems.push(jstr(vm, n.clone())?);
+                if names.is_empty() {
+                    Value::Null
+                } else {
+                    let arr: Vec<serde_json::Value> =
+                        names.into_iter().map(serde_json::Value::String).collect();
+                    new_array(vm, serde_json::Value::Array(arr))?
                 }
-                let arr = vm
-                    .heap
-                    .alloc_array(
-                        crate::heap::ElemKind::Obj,
-                        elems.len(),
-                        "Ljava/lang/String;",
-                    )
-                    .map_err(crate::err::oom_throwable)?;
-                *vm.heap.array_elems_mut(arr)? = elems;
-                Value::Obj(arr)
             } else {
                 let mut elems = Vec::with_capacity(names.len());
                 for n in &names {
@@ -526,16 +696,26 @@ fn object_instance(
                 Value::Obj(it)
             }
         }
-        "put" => {
-            let key = sval(vm, args.first()).unwrap_or_else(|| {
-                if args.is_empty() {
-                    String::new()
-                } else {
-                    as_string(&from_value(vm, &args[0], false))
+        "put" | "putOpt" => {
+            let key = match args.first() {
+                None | Some(Value::Null) => {
+                    if name == "putOpt" {
+                        return Ok(Some(Value::Obj(recv)));
+                    }
+                    return Err(exc("Names must be non-null"));
                 }
-            });
-            if key.is_empty() {
-                return Err(exc("Names must be non-null and non-empty strings."));
+                Some(v) => {
+                    let fallback = || as_string(&from_value(vm, v, false));
+                    sval(vm, Some(v)).unwrap_or_else(fallback)
+                }
+            };
+            let is_obj_overload = sig.starts_with("(Ljava/lang/String;Ljava/lang/Object;)");
+            if is_obj_overload && matches!(args.get(1), None | Some(Value::Null)) {
+                if name == "put" {
+                    obj.remove(&key);
+                    set_doc(vm, recv, serde_json::Value::Object(obj));
+                }
+                return Ok(Some(Value::Obj(recv)));
             }
             let as_bool = sig.starts_with("(Ljava/lang/String;Z)");
             let j = match args.get(1) {
@@ -635,6 +815,10 @@ fn null_instance(
 // JSONArray
 // ---------------------------------------------------------------------------
 
+fn get_opt(a: &[serde_json::Value], i: i32) -> Option<&serde_json::Value> {
+    usize::try_from(i).ok().and_then(|u| a.get(u))
+}
+
 fn array_instance(
     vm: &mut Engine,
     name: &str,
@@ -643,20 +827,33 @@ fn array_instance(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     if name == "<init>" {
-        let doc = match (args.first(), args.get(1)) {
-            (Some(Value::Obj(_)), Some(Value::Obj(_)))
-                if sig.starts_with("(Ljava/util/Collection;)") =>
-            {
-                serde_json::Value::Array(Vec::new())
-            }
-            (Some(Value::Obj(_)), _) => {
-                let text = sval(vm, args.first()).unwrap_or_default();
-                match parse_doc(&text)? {
-                    v @ serde_json::Value::Array(_) => v,
+        let doc = if sig.starts_with("(Ljava/util/Collection;)") {
+            match args.first() {
+                Some(v @ Value::Obj(_)) => match from_value(vm, v, false) {
+                    arr @ serde_json::Value::Array(_) => arr,
                     _ => serde_json::Value::Array(Vec::new()),
-                }
+                },
+                _ => serde_json::Value::Array(Vec::new()),
             }
-            _ => serde_json::Value::Array(Vec::new()),
+        } else if sig.starts_with("(Lorg/json/JSONTokener;)") {
+            let Some(Value::Obj(tok)) = args.first() else {
+                return Err(exc("JSONTokener is null"));
+            };
+            match tokener_next_json(vm, *tok) {
+                Some(arr @ serde_json::Value::Array(_)) => arr,
+                _ => return Err(exc("Value from JSONTokener is not a JSONArray")),
+            }
+        } else {
+            match args.first() {
+                Some(Value::Obj(_)) => {
+                    let text = sval(vm, args.first()).unwrap_or_default();
+                    match parse_doc(&text)? {
+                        v @ serde_json::Value::Array(_) => v,
+                        _ => return Err(exc("Value cannot be converted to JSONArray")),
+                    }
+                }
+                _ => serde_json::Value::Array(Vec::new()),
+            }
         };
         set_doc(vm, recv, doc);
         return Ok(Some(Value::Null));
@@ -679,18 +876,12 @@ fn array_instance(
     Ok(Some(match name {
         "length" => Value::Int(arr.len() as i32),
         "getString" | "optString" => {
-            if args
-                .first()
-                .map(|v| matches!(v, Value::Obj(_)))
-                .unwrap_or(false)
-            {
-                let i = check(idx, arr.len())?;
-                jstr(vm, as_string(&arr[i]))?
-            } else if name == "optString" {
-                arr.get(idx.max(0) as usize)
-                    .map(as_string)
-                    .map(|s| jstr(vm, s))
-                    .unwrap_or_else(|| jstr(vm, ""))?
+            if name == "optString" {
+                match get_opt(&arr, idx).filter(|v| !v.is_null()) {
+                    Some(v) => jstr(vm, as_string(v))?,
+                    None if args.len() >= 2 => args[1].clone(),
+                    None => jstr(vm, "")?,
+                }
             } else {
                 let i = check(idx, arr.len())?;
                 jstr(vm, as_string(&arr[i]))?
@@ -698,20 +889,31 @@ fn array_instance(
         }
         "getInt" | "optInt" => {
             if name == "optInt" {
-                arr.get(idx.max(0) as usize)
-                    .and_then(|v| as_int(v).ok())
-                    .map(Value::Int)
-                    .unwrap_or(Value::Int(int_arg(args, 1)))
+                Value::Int(
+                    get_opt(&arr, idx)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_int(v).ok())
+                        .unwrap_or_else(|| int_arg(args, 1)),
+                )
             } else {
                 Value::Int(as_int(&arr[check(idx, arr.len())?])?)
             }
         }
         "getLong" | "optLong" => {
             if name == "optLong" {
+                let fallback = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        Value::Long(l) => Some(*l),
+                        Value::Int(i) => Some(i64::from(*i)),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
                 Value::Long(
-                    arr.get(idx.max(0) as usize)
+                    get_opt(&arr, idx)
+                        .filter(|v| !v.is_null())
                         .and_then(|v| as_long(v).ok())
-                        .unwrap_or(0),
+                        .unwrap_or(fallback),
                 )
             } else {
                 Value::Long(as_long(&arr[check(idx, arr.len())?])?)
@@ -719,20 +921,30 @@ fn array_instance(
         }
         "getDouble" | "optDouble" => {
             if name == "optDouble" {
-                arr.get(idx.max(0) as usize)
-                    .and_then(|v| as_double(v).ok())
-                    .map(Value::Double)
-                    .unwrap_or(Value::Double(f64::NAN))
+                let fallback = match args.get(1) {
+                    Some(Value::Double(d)) => *d,
+                    Some(Value::Int(i)) => f64::from(*i),
+                    _ => f64::NAN,
+                };
+                Value::Double(
+                    get_opt(&arr, idx)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_double(v).ok())
+                        .unwrap_or(fallback),
+                )
             } else {
                 Value::Double(as_double(&arr[check(idx, arr.len())?])?)
             }
         }
         "getBoolean" | "optBoolean" => {
             if name == "optBoolean" {
-                arr.get(idx.max(0) as usize)
-                    .and_then(|v| as_boolean(v).ok())
-                    .map(|b| Value::Int(i32::from(b)))
-                    .unwrap_or(Value::Int(int_arg(args, 1)))
+                Value::Int(
+                    get_opt(&arr, idx)
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| as_boolean(v).ok())
+                        .map(i32::from)
+                        .unwrap_or_else(|| int_arg(args, 1)),
+                )
             } else {
                 Value::Int(i32::from(as_boolean(&arr[check(idx, arr.len())?])?))
             }
@@ -741,13 +953,13 @@ fn array_instance(
             let i = check(idx, arr.len())?;
             to_value(vm, &arr[i])?
         }
-        "opt" => match arr.get(idx.max(0) as usize) {
+        "opt" => match get_opt(&arr, idx) {
             Some(v) => to_value(vm, v)?,
             None => Value::Null,
         },
         "getJSONObject" | "optJSONObject" => {
             if name == "optJSONObject" {
-                match arr.get(idx.max(0) as usize) {
+                match get_opt(&arr, idx) {
                     Some(serde_json::Value::Object(o)) => {
                         new_object(vm, serde_json::Value::Object(o.clone()))?
                     }
@@ -764,7 +976,7 @@ fn array_instance(
         }
         "getJSONArray" | "optJSONArray" => {
             if name == "optJSONArray" {
-                match arr.get(idx.max(0) as usize) {
+                match get_opt(&arr, idx) {
                     Some(serde_json::Value::Array(a)) => {
                         new_array(vm, serde_json::Value::Array(a.clone()))?
                     }
@@ -780,11 +992,10 @@ fn array_instance(
             }
         }
         "put" => {
-            // `put(int index, Object value)` vs `put(Object value)`.
-            let as_bool = sig.starts_with("(Z)");
-            let (at, v) = if sig.starts_with("(ILjava/lang/Object;)")
-                || sig.starts_with("(I") && args.len() == 2
-            {
+            // `put(int index, <T> value)` vs `put(<T> value)`.
+            let indexed = args.len() == 2 && sig.starts_with("(I");
+            let as_bool = sig.starts_with("(Z)") || sig.starts_with("(IZ)");
+            let (at, v) = if indexed {
                 (
                     Some(int_arg(args, 0)),
                     args.get(1).cloned().unwrap_or(Value::Null),
@@ -794,14 +1005,26 @@ fn array_instance(
             };
             let j = from_value(vm, &v, as_bool);
             match at {
-                Some(i) if i >= 0 && (i as usize) < arr.len() => arr[i as usize] = j,
-                _ => arr.push(j),
+                Some(i) if i < 0 => return Err(exc(format!("JSONArray[{i}] not found."))),
+                Some(i) => {
+                    let u = i as usize;
+                    if u > MAX_JSON_ARRAY_INDEX {
+                        return Err(exc(format!(
+                            "JSONArray index {u} exceeds maximum ({MAX_JSON_ARRAY_INDEX})"
+                        )));
+                    }
+                    if u >= arr.len() {
+                        arr.resize(u + 1, serde_json::Value::Null);
+                    }
+                    arr[u] = j;
+                }
+                None => arr.push(j),
             }
             set_doc(vm, recv, serde_json::Value::Array(arr));
             Value::Obj(recv)
         }
         "isNull" => Value::Int(i32::from(matches!(
-            arr.get(idx.max(0) as usize),
+            get_opt(&arr, idx),
             None | Some(serde_json::Value::Null)
         ))),
         "remove" => {
@@ -853,6 +1076,27 @@ fn array_instance(
 // ---------------------------------------------------------------------------
 // JSONTokener
 // ---------------------------------------------------------------------------
+
+fn tokener_next_json(vm: &mut Engine, tok: ObjRef) -> Option<serde_json::Value> {
+    let (text, mut pos) = vm.fw.org_json.tokens.get(&tok).cloned()?;
+    let chars: Vec<char> = text.chars().collect();
+    while pos < chars.len() && chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    let rest: String = chars[pos..].iter().collect();
+    let de = serde_json::Deserializer::from_str(&rest);
+    let mut stream = de.into_iter::<serde_json::Value>();
+    let val = stream.next()?.ok()?;
+    let used = stream.byte_offset();
+    // Byte offset → char offset.
+    let consumed = rest
+        .char_indices()
+        .take_while(|(i, _)| *i < used)
+        .count()
+        .max(1);
+    vm.fw.org_json.tokens.insert(tok, (text, pos + consumed));
+    Some(val)
+}
 
 fn tokener_instance(
     vm: &mut Engine,
@@ -921,30 +1165,10 @@ fn tokener_instance(
             vm.fw.org_json.tokens.insert(recv, (text.clone(), pos));
             jstr(vm, out)?
         }
-        "nextValue" => {
-            skip_ws(&mut pos);
-            let rest: String = chars[pos..].iter().collect();
-            let mut stream =
-                serde_json::Deserializer::from_str(&rest).into_iter::<serde_json::Value>();
-            let val = stream.next().and_then(|r| r.ok());
-            match val {
-                Some(v) => {
-                    let used = stream.byte_offset();
-                    // Byte offset → char offset.
-                    let consumed = rest
-                        .char_indices()
-                        .take_while(|(i, _)| *i < used)
-                        .count()
-                        .max(1);
-                    vm.fw
-                        .org_json
-                        .tokens
-                        .insert(recv, (text.clone(), pos + consumed));
-                    to_value(vm, &v)?
-                }
-                None => Value::Null,
-            }
-        }
+        "nextValue" => match tokener_next_json(vm, recv) {
+            Some(v) => to_value(vm, &v)?,
+            None => Value::Null,
+        },
         "toString" => jstr(vm, text.clone())?,
         _ => return Ok(None),
     }))
@@ -981,5 +1205,148 @@ pub(crate) fn instance_intrinsic(
         JSON_TOKENER => tokener_instance(vm, name, recv, args),
         JSON_NULL => null_instance(vm, name, recv, args),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VmConfig;
+
+    fn alloc_obj(vm: &mut Engine, class: &str) -> ObjRef {
+        let r = vm.heap.alloc_instance(class.to_string(), Vec::new());
+        r.expect("alloc")
+    }
+
+    fn str_val(vm: &mut Engine, s: &str) -> Value {
+        jstr(vm, s).expect("jstr")
+    }
+
+    fn as_rust_str(vm: &Engine, v: Value) -> String {
+        match v {
+            Value::Obj(r) => {
+                let s = vm.heap.as_str(r).expect("string");
+                s.to_string()
+            }
+            other => panic!("expected string, got {other:?}"),
+        }
+    }
+
+    fn call(vm: &mut Engine, obj: ObjRef, name: &str, sig: &str, args: &[Value]) -> Value {
+        vm.invoke_instance(obj, name, sig, args).unwrap()
+    }
+
+    #[test]
+    fn json_object_preserves_zero_false_and_null_sentinel_and_removes_java_null() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let obj = alloc_obj(&mut vm, JSON_OBJECT);
+        call(&mut vm, obj, "<init>", "()V", &[]);
+
+        let k_count = str_val(&mut vm, "count");
+        let put_i = "(Ljava/lang/String;I)Lorg/json/JSONObject;";
+        call(
+            &mut vm,
+            obj,
+            "put",
+            put_i,
+            &[k_count.clone(), Value::Int(0)],
+        );
+        let has_s = "(Ljava/lang/String;)Z";
+        let k_count_arg = std::slice::from_ref(&k_count);
+        let has_count = call(&mut vm, obj, "has", has_s, k_count_arg);
+        assert_eq!(has_count, Value::Int(1));
+        let get_i = "(Ljava/lang/String;)I";
+        let got_count = call(&mut vm, obj, "getInt", get_i, &[k_count]);
+        assert_eq!(got_count, Value::Int(0));
+
+        let k_flag = str_val(&mut vm, "flag");
+        let put_z = "(Ljava/lang/String;Z)Lorg/json/JSONObject;";
+        call(&mut vm, obj, "put", put_z, &[k_flag.clone(), Value::Int(0)]);
+        let got_flag = call(&mut vm, obj, "getBoolean", has_s, &[k_flag]);
+        assert_eq!(got_flag, Value::Int(0));
+
+        let null_sentinel = null_value(&mut vm).unwrap();
+        let got_null = host_static(&mut vm, JSON_OBJECT, "NULL").unwrap();
+        assert_eq!(got_null, Some(null_sentinel.clone()));
+        let k_null = str_val(&mut vm, "n");
+        let put_o = "(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;";
+        call(&mut vm, obj, "put", put_o, &[k_null.clone(), null_sentinel]);
+        let k_null_arg = std::slice::from_ref(&k_null);
+        let has_null = call(&mut vm, obj, "has", has_s, k_null_arg);
+        assert_eq!(has_null, Value::Int(1));
+        let is_null = call(&mut vm, obj, "isNull", has_s, k_null_arg);
+        assert_eq!(is_null, Value::Int(1));
+
+        // Java null removes the key.
+        call(&mut vm, obj, "put", put_o, &[k_null.clone(), Value::Null]);
+        let has_after = call(&mut vm, obj, "has", has_s, &[k_null]);
+        assert_eq!(has_after, Value::Int(0));
+
+        let raw_json = call(&mut vm, obj, "toString", "()Ljava/lang/String;", &[]);
+        let serialized = as_rust_str(&vm, raw_json);
+        assert!(serialized.contains("\"count\":0"), "got {serialized}");
+        assert!(serialized.contains("\"flag\":false"), "got {serialized}");
+    }
+
+    #[test]
+    fn json_array_zero_bounds_and_deep_nesting_guards() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let arr = alloc_obj(&mut vm, JSON_ARRAY);
+        call(&mut vm, arr, "<init>", "()V", &[]);
+        call(
+            &mut vm,
+            arr,
+            "put",
+            "(I)Lorg/json/JSONArray;",
+            &[Value::Int(0)],
+        );
+        let is_null = call(&mut vm, arr, "isNull", "(I)Z", &[Value::Int(0)]);
+        assert_eq!(is_null, Value::Int(0));
+        let got_zero = call(&mut vm, arr, "getInt", "(I)I", &[Value::Int(0)]);
+        assert_eq!(got_zero, Value::Int(0));
+        let arr_str = call(&mut vm, arr, "toString", "()Ljava/lang/String;", &[]);
+        assert_eq!(as_rust_str(&vm, arr_str), "[0]");
+
+        // Negative index on optInt must return fallback, not index 0.
+        let opt_args = [Value::Int(-1), Value::Int(9)];
+        let opt_neg = call(&mut vm, arr, "optInt", "(II)I", &opt_args);
+        assert_eq!(opt_neg, Value::Int(9));
+
+        // Negative and huge sparse indices must fail cleanly with JSONException.
+        let elem = str_val(&mut vm, "x");
+        let put_io = "(ILjava/lang/Object;)Lorg/json/JSONArray;";
+        let neg_args = [Value::Int(-1), elem.clone()];
+        let neg_put = vm.invoke_instance(arr, "put", put_io, &neg_args);
+        assert!(matches!(neg_put, Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION));
+        let too_big = Value::Int((MAX_JSON_ARRAY_INDEX + 1) as i32);
+        let huge_put = vm.invoke_instance(arr, "put", put_io, &[too_big, elem]);
+        assert!(matches!(huge_put, Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION));
+
+        // Deeply nested JSON must fail cleanly with JSONException, not stack overflow.
+        let deep = format!("{}{}", "[".repeat(500), "]".repeat(500));
+        let deep_arr = alloc_obj(&mut vm, JSON_ARRAY);
+        let deep_s = str_val(&mut vm, &deep);
+        let init_s = "(Ljava/lang/String;)V";
+        let deep_res = vm.invoke_instance(deep_arr, "<init>", init_s, &[deep_s]);
+        assert!(matches!(deep_res, Err(VmExit::Exception(t)) if t.class == JSON_EXCEPTION));
+    }
+
+    #[test]
+    fn json_tokener_interop_reads_fields_from_returned_object() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let tok = alloc_obj(&mut vm, JSON_TOKENER);
+        let src = str_val(&mut vm, "{\"a\":\"ok\",\"n\":0}");
+        call(&mut vm, tok, "<init>", "(Ljava/lang/String;)V", &[src]);
+        let next = call(&mut vm, tok, "nextValue", "()Ljava/lang/Object;", &[]);
+        let Value::Obj(parsed) = next else {
+            panic!("expected JSONObject from JSONTokener.nextValue");
+        };
+        let ka = str_val(&mut vm, "a");
+        let kn = str_val(&mut vm, "n");
+        let get_s = "(Ljava/lang/String;)Ljava/lang/String;";
+        let got_a = call(&mut vm, parsed, "getString", get_s, &[ka]);
+        assert_eq!(as_rust_str(&vm, got_a), "ok");
+        let got_n = call(&mut vm, parsed, "getInt", "(Ljava/lang/String;)I", &[kn]);
+        assert_eq!(got_n, Value::Int(0));
     }
 }

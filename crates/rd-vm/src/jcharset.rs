@@ -1099,6 +1099,7 @@ fn char_buffer_fields(
     pos: i32,
     limit: i32,
     cap: i32,
+    readonly: bool,
 ) -> Result<Value, VmExit> {
     let r = alloc(
         vm,
@@ -1109,6 +1110,8 @@ fn char_buffer_fields(
             ("rd_pos".to_string(), Value::Int(pos)),
             ("rd_limit".to_string(), Value::Int(limit)),
             ("rd_cap".to_string(), Value::Int(cap)),
+            ("rd_mark".to_string(), Value::Int(-1)),
+            ("rd_readonly".to_string(), Value::Int(i32::from(readonly))),
         ],
     )?;
     Ok(Value::Obj(r))
@@ -1126,15 +1129,13 @@ fn char_buffer_static(
     let Some(arr) = obj_arg(args, 0) else {
         return Err(npe("CharBuffer.wrap null array"));
     };
-    // `wrap(CharSequence)` — a String-backed buffer.
+    // `wrap(CharSequence)` — a String-backed read-only buffer.
     if let Ok(s) = vm.heap.as_str(arr) {
         let units: Vec<u16> = s.encode_utf16().collect();
-        let cs: String = s.to_string();
-        // A String is immutable: back the buffer with a private copy.
+        // A String is immutable: back the buffer with a private read-only copy.
         let a = new_char_array(vm, &units)?;
         let cap = units.len() as i32;
-        let _ = cs;
-        return Ok(Some(char_buffer_fields(vm, a, 0, 0, cap, cap)?));
+        return Ok(Some(char_buffer_fields(vm, a, 0, 0, cap, cap, true)?));
     }
     let units = char_array_all(vm, arr)?;
     let len = units.len() as i32;
@@ -1151,7 +1152,13 @@ fn char_buffer_static(
     } else {
         (0, len)
     };
-    Ok(Some(char_buffer_fields(vm, arr, off, 0, count, len - off)?))
+    let cb = char_buffer_fields(vm, arr, off, 0, count, len - off, false)?;
+    Ok(Some(cb))
+}
+
+fn elem_char(elems: &[Value], at: usize) -> i32 {
+    let v = elems.get(at).and_then(|v| v.as_int().ok());
+    v.unwrap_or(0) & 0xFFFF
 }
 
 fn char_buffer_instance(
@@ -1162,6 +1169,7 @@ fn char_buffer_instance(
 ) -> Result<Option<Value>, VmExit> {
     let b = char_buf(vm, recv);
     let remaining = b.remaining();
+    let readonly = get_int(vm, recv, "rd_readonly", 0) != 0;
     Ok(Some(match name {
         "position" => {
             if args.is_empty() {
@@ -1172,6 +1180,9 @@ fn char_buffer_instance(
                     return Err(illegal(format!("newPosition({np}) > limit({})", b.limit)));
                 }
                 put(vm, recv, "rd_pos", Value::Int(np))?;
+                if get_int(vm, recv, "rd_mark", -1) > np {
+                    put(vm, recv, "rd_mark", Value::Int(-1))?;
+                }
                 Value::Obj(recv)
             }
         }
@@ -1187,6 +1198,9 @@ fn char_buffer_instance(
                 if b.pos > nl {
                     put(vm, recv, "rd_pos", Value::Int(nl))?;
                 }
+                if get_int(vm, recv, "rd_mark", -1) > nl {
+                    put(vm, recv, "rd_mark", Value::Int(-1))?;
+                }
                 Value::Obj(recv)
             }
         }
@@ -1196,15 +1210,18 @@ fn char_buffer_instance(
         "flip" => {
             put(vm, recv, "rd_limit", Value::Int(b.pos.max(0)))?;
             put(vm, recv, "rd_pos", Value::Int(0))?;
+            put(vm, recv, "rd_mark", Value::Int(-1))?;
             Value::Obj(recv)
         }
         "rewind" => {
             put(vm, recv, "rd_pos", Value::Int(0))?;
+            put(vm, recv, "rd_mark", Value::Int(-1))?;
             Value::Obj(recv)
         }
         "clear" => {
             put(vm, recv, "rd_pos", Value::Int(0))?;
             put(vm, recv, "rd_limit", Value::Int(b.cap))?;
+            put(vm, recv, "rd_mark", Value::Int(-1))?;
             Value::Obj(recv)
         }
         "mark" => {
@@ -1229,26 +1246,43 @@ fn char_buffer_instance(
             } else {
                 (b.base, b.pos, b.limit, b.cap)
             };
-            char_buffer_fields(vm, arr, base, pos, limit, cap)?
+            char_buffer_fields(vm, arr, base, pos, limit, cap, readonly)?
         }
-        "array" => match b.arr {
-            Some(a) => Value::Obj(a),
-            None => Value::Null,
-        },
-        "hasArray" => Value::Int(i32::from(b.arr.is_some())),
-        "arrayOffset" => Value::Int(b.base),
-        "isDirect" | "isReadOnly" => Value::Int(0),
-        "length" => Value::Int(b.cap),
+        "array" => {
+            if readonly {
+                return Err(err(
+                    "Ljava/nio/ReadOnlyBufferException;",
+                    "CharBuffer is read-only",
+                ));
+            }
+            match b.arr {
+                Some(a) => Value::Obj(a),
+                None => Value::Null,
+            }
+        }
+        "hasArray" => Value::Int(i32::from(b.arr.is_some() && !readonly)),
+        "arrayOffset" => {
+            if readonly {
+                return Err(err(
+                    "Ljava/nio/ReadOnlyBufferException;",
+                    "CharBuffer is read-only",
+                ));
+            }
+            Value::Int(b.base)
+        }
+        "isDirect" => Value::Int(0),
+        "isReadOnly" => Value::Int(i32::from(readonly)),
+        "length" => Value::Int(remaining),
         "charAt" => {
             let idx = int_arg(args, 0, 0);
-            if idx < 0 || idx >= b.cap {
+            if idx < 0 || idx >= remaining {
                 return Err(err(
                     "Ljava/lang/IndexOutOfBoundsException;",
                     format!("index {idx}"),
                 ));
             }
             let arr = b.arr.ok_or_else(|| npe("CharBuffer has no array"))?;
-            let at = b.at(idx) as usize;
+            let at = b.at(b.pos + idx) as usize;
             let (elems, _) = vm.heap.as_array_elems(arr)?;
             let u = elems.get(at).and_then(|v| v.as_int().ok()).unwrap_or(0);
             Value::Int(u & 0xFFFF)
@@ -1318,6 +1352,12 @@ fn char_buffer_instance(
             }
         }
         "put" => {
+            if readonly {
+                return Err(err(
+                    "Ljava/nio/ReadOnlyBufferException;",
+                    "CharBuffer is read-only",
+                ));
+            }
             let arr = b.arr.ok_or_else(|| npe("CharBuffer has no array"))?;
             if let Some(s) = args.first().and_then(|v| match v {
                 Value::Obj(o) => vm.heap.as_str(*o).ok().map(str::to_string),
@@ -1380,28 +1420,28 @@ fn char_buffer_instance(
                 Value::Obj(recv)
             }
         }
-        "toString" | "subSequence" => {
+        "toString" => {
             let arr = b.arr.ok_or_else(|| npe("CharBuffer has no array"))?;
-            let (start, count) = if name == "subSequence" {
-                let s = int_arg(args, 0, 0);
-                let e = int_arg(args, 1, 0);
-                if s < 0 || e < s || e > b.cap {
-                    return Err(err(
-                        "Ljava/lang/IndexOutOfBoundsException;",
-                        "subSequence range",
-                    ));
-                }
-                (s, e - s)
-            } else {
-                (b.pos.max(0), remaining)
-            };
             let (elems, _) = vm.heap.as_array_elems(arr)?;
-            let mut units = Vec::with_capacity(count.max(0) as usize);
-            for k in 0..count.max(0) as usize {
-                let at = b.at(start) as usize + k;
+            let mut units = Vec::with_capacity(remaining.max(0) as usize);
+            for k in 0..remaining.max(0) as usize {
+                let at = b.at(b.pos.max(0)) as usize + k;
                 units.push(elems.get(at).and_then(|v| v.as_int().ok()).unwrap_or(0) as u16);
             }
             jstr(vm, String::from_utf16_lossy(&units))?
+        }
+        "subSequence" => {
+            let arr = b.arr.ok_or_else(|| npe("CharBuffer has no array"))?;
+            let s = int_arg(args, 0, 0);
+            let e = int_arg(args, 1, 0);
+            if s < 0 || e < s || e > remaining {
+                return Err(err(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    "subSequence range",
+                ));
+            }
+            let pos = b.pos.max(0);
+            char_buffer_fields(vm, arr, b.base, pos + s, pos + e, b.cap, readonly)?
         }
         "equals" => {
             let Some(other) = obj_arg(args, 0) else {
@@ -1431,8 +1471,42 @@ fn char_buffer_instance(
             }
             Value::Int(i32::from(same))
         }
-        "hashCode" => Value::Int(b.pos * 31 + b.limit * 17 + b.cap),
-        "compareTo" => Value::Int(0),
+        "hashCode" => {
+            let mut h: i32 = 1;
+            if let Some(arr) = b.arr {
+                let (elems, _) = vm.heap.as_array_elems(arr)?;
+                let base = b.at(b.pos) as usize;
+                for k in (0..remaining.max(0) as usize).rev() {
+                    let c = elem_char(elems, base + k);
+                    h = h.wrapping_mul(31).wrapping_add(c);
+                }
+            }
+            Value::Int(h)
+        }
+        "compareTo" => {
+            let Some(other) = obj_arg(args, 0) else {
+                return Err(npe("CharBuffer.compareTo null"));
+            };
+            let ob = char_buf(vm, other);
+            let orem = ob.remaining();
+            let n = usize::try_from(remaining.min(orem)).unwrap_or(0);
+            let mut cmp = remaining - orem;
+            if let (Some(a1), Some(a2)) = (b.arr, ob.arr) {
+                let (e1, _) = vm.heap.as_array_elems(a1)?;
+                let (e2, _) = vm.heap.as_array_elems(a2)?;
+                let b1 = b.at(b.pos) as usize;
+                let b2 = ob.at(ob.pos) as usize;
+                for k in 0..n {
+                    let x = elem_char(e1, b1 + k);
+                    let y = elem_char(e2, b2 + k);
+                    if x != y {
+                        cmp = x - y;
+                        break;
+                    }
+                }
+            }
+            Value::Int(cmp)
+        }
         "chars" => return Ok(None),
         _ => return Ok(None),
     }))
@@ -1875,5 +1949,88 @@ mod tests {
         assert_eq!(get_int(&vm, src, "rd_limit", -1), 4);
         let bytes = byte_array_all(&vm, field_obj(&vm, src, "rd_buf")).unwrap();
         assert_eq!(bytes, vec![3, 4, 3, 4], "remaining moved to the front");
+    }
+
+    fn cb_call(vm: &mut Engine, cb: ObjRef, name: &str, sig: &str, args: &[Value]) -> Value {
+        let opt = instance_intrinsic(vm, CHAR_BUFFER, name, sig, cb, args).unwrap();
+        opt.unwrap()
+    }
+
+    fn cb_wrap(vm: &mut Engine, s: &str) -> ObjRef {
+        let src = jstr(vm, s).unwrap();
+        let sig = "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;";
+        let opt = static_intrinsic(vm, CHAR_BUFFER, "wrap", sig, &[src]).unwrap();
+        let Value::Obj(cb) = opt.unwrap() else {
+            panic!("expected CharBuffer");
+        };
+        cb
+    }
+
+    #[test]
+    fn char_buffer_char_sequence_marks_hash_compare_and_readonly() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let cb = cb_wrap(&mut vm, "abcdef");
+        let ro = cb_call(&mut vm, cb, "isReadOnly", "()Z", &[]);
+        assert_eq!(ro, Value::Int(1));
+        let ha = cb_call(&mut vm, cb, "hasArray", "()Z", &[]);
+        assert_eq!(ha, Value::Int(0));
+        let put_sig = "(C)Ljava/nio/CharBuffer;";
+        let put_arg = [Value::Int(i32::from(b'z'))];
+        let put_res = instance_intrinsic(&mut vm, CHAR_BUFFER, "put", put_sig, cb, &put_arg);
+        assert!(matches!(
+            put_res,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/nio/ReadOnlyBufferException;"
+        ));
+
+        // Window pos=2, limit=5 -> remaining="cde" (length=3).
+        let buf_sig = "(I)Ljava/nio/Buffer;";
+        cb_call(&mut vm, cb, "position", buf_sig, &[Value::Int(2)]);
+        cb_call(&mut vm, cb, "limit", buf_sig, &[Value::Int(5)]);
+        let len = cb_call(&mut vm, cb, "length", "()I", &[]);
+        assert_eq!(len, Value::Int(3));
+        let c0 = cb_call(&mut vm, cb, "charAt", "(I)C", &[Value::Int(0)]);
+        assert_eq!(c0, Value::Int(i32::from(b'c')));
+        let oob_arg = [Value::Int(3)];
+        let oob = instance_intrinsic(&mut vm, CHAR_BUFFER, "charAt", "(I)C", cb, &oob_arg);
+        assert!(matches!(
+            oob,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/lang/IndexOutOfBoundsException;"
+        ));
+
+        // subSequence(1, 3) returns a CharBuffer viewing "de".
+        let sub_sig = "(II)Ljava/nio/CharBuffer;";
+        let sub_args = [Value::Int(1), Value::Int(3)];
+        let sub_val = cb_call(&mut vm, cb, "subSequence", sub_sig, &sub_args);
+        let Value::Obj(sub) = sub_val else {
+            panic!("subSequence must return CharBuffer");
+        };
+        assert_eq!(vm.heap.class_of(sub).unwrap(), CHAR_BUFFER);
+        let sub_str_val = cb_call(&mut vm, sub, "toString", "()Ljava/lang/String;", &[]);
+        let Value::Obj(sub_str) = sub_str_val else {
+            panic!("expected String");
+        };
+        assert_eq!(vm.heap.as_str(sub_str).unwrap(), "de");
+
+        // equals/hashCode/compareTo agree across different backing layouts.
+        let de_cb = cb_wrap(&mut vm, "de");
+        let eq_sig = "(Ljava/lang/Object;)Z";
+        let eq = cb_call(&mut vm, sub, "equals", eq_sig, &[Value::Obj(de_cb)]);
+        assert_eq!(eq, Value::Int(1));
+        let h1 = cb_call(&mut vm, sub, "hashCode", "()I", &[]);
+        let h2 = cb_call(&mut vm, de_cb, "hashCode", "()I", &[]);
+        assert_eq!(h1, h2);
+        let cmp_sig = "(Ljava/nio/CharBuffer;)I";
+        let cmp = cb_call(&mut vm, cb, "compareTo", cmp_sig, &[Value::Obj(de_cb)]);
+        assert!(cmp.as_int().unwrap() < 0, "\"cde\" < \"de\"");
+
+        // Mark is discarded by flip/rewind/clear/position(<mark)/limit(<mark).
+        let noarg_buf = "()Ljava/nio/Buffer;";
+        cb_call(&mut vm, cb, "mark", noarg_buf, &[]);
+        cb_call(&mut vm, cb, "position", buf_sig, &[Value::Int(1)]);
+        let reset_res = instance_intrinsic(&mut vm, CHAR_BUFFER, "reset", noarg_buf, cb, &[]);
+        assert!(matches!(
+            reset_res,
+            Err(VmExit::Exception(t)) if t.class == "Ljava/nio/InvalidMarkException;"
+        ));
     }
 }
