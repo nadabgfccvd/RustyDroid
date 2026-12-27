@@ -1,3 +1,5 @@
+> **ARQUIVADO em 2026-12-27: Medição de base de latência MCP de 2026-11-05 em uma máquina específica.** Vigente: [`mcp-tools.md`](../mcp-tools.md) e [`gc.md`](../gc.md) para o comportamento atual.
+
 # Latência MCP do Comprix v1.6.0: medição de base (2026-11-05)
 
 Medição reproduzível com `scripts/comprix_latency.py` (um processo `rd mcp` por

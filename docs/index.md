@@ -1,61 +1,45 @@
 # RustyDroid Documentation
 
-**RustyDroid** is a Rust-native Android application runtime ("Wine for Android")
-that parses and executes Android APKs on Linux without a virtual machine, KVM,
-or guest kernel — designed from day one for deterministic headless verification
-and AI-agent automation over MCP.
+**RustyDroid** is a Rust-native Android runtime ("Wine for Android") that inspects
+and executes APKs on Linux without a virtual machine, KVM, or guest kernel. It is
+built for deterministic headless verification and AI-agent automation over MCP.
 
 > 🇧🇷 **O RustyDroid** é um runtime Android nativo em Rust que inspeciona e
-> executa APKs no Linux sem VM, sem KVM e sem kernel convidado, projetado desde
-> o dia 1 para automação determinística por agentes de IA via MCP.
+> executa APKs no Linux sem VM, sem KVM e sem kernel convidado, projetado para
+> automação determinística por agentes de IA via MCP.
 
-## Quick Navigation
+## Where to start
 
-> Documents that live at the repository root (`README`, the spec, governance)
-> are linked on GitHub: mdBook only renders what is under `docs/`, so a `../`
-> link would 404 on the published site.
+| I want to… | Read |
+|---|---|
+| See what works today and what is next | [Roadmap (M0 → M12)](ROADMAP.md) |
+| Check compatibility with a specific app | [Target apps](target-apps.md) · [Compatibility matrix](compat-matrix.md) · [Live nightly run](compat-live.md) |
+| Drive the runtime from an AI agent | [MCP tools (52)](mcp-tools.md) · [Screen observation](mcp-observe.md) · [Automation & diagnostics](mcp-automation.md) |
+| Write scenario tests | [Suite format & JUnit XML](suite-format.md) |
+| Understand a subsystem | [GC](gc.md) · [M9 components & NDK](m9.md) · [Native languages](native-languages.md) · [M10 virtual devices](m10.md) · [M11 WASM](m11-wasm.md) |
+| Look up Android API, Jetpack or Play Services support | [API coverage (App. C)](api-coverage.md) · [Jetpack (App. D)](jetpack.md) · [GMS (App. E)](gms.md) |
+| Look up language/engine support | [Engine registry (App. G)](engine-registry.md) |
+| Understand a design decision | [ADR index](adr/README.md) |
+| Find older reports | [Archive](archive/README.md) |
 
-- **Overview & Quickstart:** [`README.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/README.md) · [`README.en.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/README.en.md)
-- **Master Specification (v2.1):** [`RustyDroid.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/RustyDroid.md)
-- **Milestone Roadmap (M0 → M12):** [`ROADMAP.md`](./ROADMAP.md)
-- **Official Compatibility Scoreboard (generated):** [`compat-matrix.md`](./compat-matrix.md)
+Generated pages (compatibility matrix, API coverage, Jetpack, GMS, engine
+registry, MCP tools) are produced from versioned data in `data/` or from the
+code, and checked for drift in CI. Edit the source or the generator, never the output.
 
-## Generated Reference Catalogs
+## Project files
 
-Every scoreboard below is generated deterministically from versioned TOML data
-in `data/` via `cargo xtask` and checked against drift in CI:
+Root documents are linked on GitHub, because mdBook only renders what is under `docs/`:
 
-- **Android `android.*` API Coverage (Appendix C):** [`api-coverage.md`](./api-coverage.md)
-- **AndroidX / Jetpack Catalog (Appendix D):** [`jetpack.md`](./jetpack.md)
-- **Google Play Services / Firebase "No-GMS" Mode (Appendix E):** [`gms.md`](./gms.md)
-- **28 Language & Engine Registry (Appendix G):** [`engine-registry.md`](./engine-registry.md)
+- [`README.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/README.md) · [`README.en.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/README.en.md) — overview and quickstart
+- [`RustyDroid.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/RustyDroid.md) — master specification (v2.1)
+- [`CONTRIBUTING.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/CONTRIBUTING.md) · [`GOVERNANCE.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/GOVERNANCE.md) · [`CODE_OF_CONDUCT.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/CODE_OF_CONDUCT.md)
+- [`SUPPORT.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/SUPPORT.md) · [`SECURITY.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/SECURITY.md) · [`CHANGELOG.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/CHANGELOG.md)
 
-## Runtime Subsystems & Agent Guides
-
-- **MCP Tools Catalog (52 tools):** [`mcp-tools.md`](./mcp-tools.md)
-- **Screen Observation Without Screenshots (`observe` & live viewer):** [`mcp-observe.md`](./mcp-observe.md)
-- **Reliable MCP Automation & Diagnostics:** [`mcp-automation.md`](./mcp-automation.md)
-- **Scenario Test Suites (`rd test` & JUnit XML):** [`suite-format.md`](./suite-format.md)
-- **M9 Advanced Components & Isolated NDK:** [`m9.md`](./m9.md) · [`native-languages.md`](./native-languages.md)
-- **M10 Programmable Virtual Devices:** [`m10.md`](./m10.md)
-- **Generational Garbage Collector:** [`gc.md`](./gc.md)
-- **Parser Fuzzing:** [`FUZZING.md`](./FUZZING.md)
-- **Histórico:** documentos arquivados (incluindo o RD Sentinel, retirado): [`archive/`](./archive/README.md)
-
-## Building This Book Locally
-
-With [`mdbook`](https://rust-lang.github.io/mdBook/) installed:
+## Building this book locally
 
 ```console
 mdbook build docs
 ```
 
-The static HTML documentation site is written to `target/mdbook/` (per
-[`book.toml`](./book.toml)), while all internal markdown links and heading
-anchors are continuously verified in CI by `python3 scripts/check_md_links.py`.
-
-## Governance, Support & Security
-
-- [`CONTRIBUTING.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/CONTRIBUTING.md) · [`GOVERNANCE.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/GOVERNANCE.md) ·
-  [`CODE_OF_CONDUCT.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/CODE_OF_CONDUCT.md) · [`SUPPORT.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/SUPPORT.md) ·
-  [`SECURITY.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/SECURITY.md) · [`CHANGELOG.md`](https://github.com/nadabgfccvd/RustyDroid/blob/main/CHANGELOG.md)
+The site is written to `target/mdbook/` (see [`book.toml`](book.toml)). CI also
+checks internal links with `python3 scripts/check_md_links.py`.
