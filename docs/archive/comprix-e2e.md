@@ -1,3 +1,5 @@
+> **ARQUIVADO em 2026-12-27: Registro de execução end-to-end do Comprix v1.6.0 via MCP. Medição de uma data e de um commit específicos.** Vigente: [`target-apps.md`](../target-apps.md) para o status vigente e [`mcp-observe.md`](../mcp-observe.md) para a observação de tela.
+
 # Comprix v1.6.0 end-to-end via MCP: status, latency, and blockers
 
 This document covers running Comprix v1.6.0 (`br.com.comprix`, x86_64)
@@ -433,7 +435,7 @@ the heap grew past 256 MB (OOM). After it, the same flow peaks at about
 Question from the round: *can the agent see the full APK in real time via
 MCP without screenshots?* Before this round, **no** — `ui_tree` showed a
 single opaque `AndroidComposeView` node and the only way to see Comprix was a
-~3 MB `screenshot` (0.3–1.6 s). Now yes, see [`mcp-observe.md`](mcp-observe.md):
+~3 MB `screenshot` (0.3–1.6 s). Now yes, see [`mcp-observe.md`](../mcp-observe.md):
 
 - `observe` (text/json): visible texts with bounds, tap targets, icon centres,
   frame `version` and diff — derived from the recorded display list, so it

@@ -2,46 +2,56 @@
 
 [Introduction](./index.md)
 
-# Roadmap & Official Scoreboards
+# Start here
 
 - [Roadmap (M0 → M12)](./ROADMAP.md)
-- [Target Apps (end-to-end)](./target-apps.md)
-- [Official Compatibility Matrix](./compat-matrix.md)
-- [Compatibilidade ao vivo (última rodada noturna)](./compat-live.md)
+- [Target apps (end-to-end)](./target-apps.md)
 - [Releases](./releases.md)
-- [Appendices B–F — Implementation Plan & Verified State](./appendix-b-f-plan.md)
-- [Android API Coverage — Appendix C](./api-coverage.md)
-- [Appendix C — Public Android API Inventory (API 26–36)](./appendix-c-inventory.md)
-- [Appendix C Literal Completion Ledger](./appendix-c-literal-completion.md)
+
+# Compatibility scoreboards (generated)
+
+- [Official compatibility matrix](./compat-matrix.md)
+- [Live compatibility (latest nightly run)](./compat-live.md)
+- [Known execution-model deviations](./compat-desvios.md)
+- [Android API coverage — Appendix C](./api-coverage.md)
 - [AndroidX / Jetpack — Appendix D](./jetpack.md)
 - [Google Play Services / Firebase — Appendix E](./gms.md)
-- [Appendices D + E Executable Ledger](./appendix-d-e.md)
-- [Language & Engine Registry — Appendix G](./engine-registry.md)
+- [Language & engine registry — Appendix G](./engine-registry.md)
 
-# MCP Agent Plane & Test Runner
+# Plans & ledgers
 
-- [MCP Tools Reference](./mcp-tools.md)
-- [Screen Observation & Live Viewer](./mcp-observe.md)
-- [Reliable MCP Automation & Diagnostics](./mcp-automation.md)
-- [Test Suite Format & JUnit XML (`rd test`)](./suite-format.md)
+- [Appendices B–F — implementation plan & verified state](./appendix-b-f-plan.md)
+- [Appendix C — public API inventory (API 26–36)](./appendix-c-inventory.md)
+- [Appendix C — literal completion ledger](./appendix-c-literal-completion.md)
+- [Appendices D + E — executable ledger](./appendix-d-e.md)
 
-# Runtime Subsystems & Verification
+# Agent plane (MCP) & test runner
 
-- [M9 — Advanced Components & Isolated NDK](./m9.md)
-- [Real C, C++ & Rust APK Execution](./native-languages.md)
-- [M10 — Programmable Virtual Devices](./m10.md)
+- [MCP tools reference](./mcp-tools.md)
+- [Screen observation & live viewer](./mcp-observe.md)
+- [Reliable MCP automation & diagnostics](./mcp-automation.md)
+- [Test suite format & JUnit XML (`rd test`)](./suite-format.md)
+
+# Runtime subsystems
+
+- [Garbage collector](./gc.md)
+- [M9 — advanced components & isolated NDK](./m9.md)
+- [Real C, C++ & Rust APK execution](./native-languages.md)
+- [M10 — programmable virtual devices](./m10.md)
 - [M11 — WASM engine (slice S1)](./m11-wasm.md)
-- [Generational Garbage Collector](./gc.md)
-- [Fuzzing Binary Parsers](./FUZZING.md)
-- [Appendix G Validation (2026-10-14)](./appendix-g-validation.md)
-- [Appendix G Integration Validation (2026-10-20)](./appendix-g-integration.md)
-- [Comprix v1.6.0 End-to-End via MCP](./comprix-e2e.md)
-- [Comprix v1.6.0 — Launch Profile](./comprix-launch-profile.md)
-- [Arquivo: documentos históricos](./archive/README.md)
-  - [RD Sentinel (retirado, histórico)](./archive/rd-sentinel.md)
-  - [Runtime Integration Validation (2026-10-20)](./archive/integration-validation.md)
-  - [GC & Runtime Efficiency Verification (2026-10-20)](./archive/performance-gc-20261020.md)
-- [Comprix v1.6.0 — MCP Latency Baseline](./comprix-latency.md)
+- [Fuzzing binary parsers](./FUZZING.md)
+
+# Archive
+
+- [Archive index](./archive/README.md)
+  - [RD Sentinel (retired)](./archive/rd-sentinel.md)
+  - [Runtime integration validation (2026-10-20)](./archive/integration-validation.md)
+  - [GC & runtime efficiency verification (2026-10-20)](./archive/performance-gc-20261020.md)
+  - [Appendix G integration validation (2026-10-20)](./archive/appendix-g-integration.md)
+  - [Appendix G validation (2026-10-14)](./archive/appendix-g-validation.md)
+  - [Comprix v1.6.0 end-to-end via MCP](./archive/comprix-e2e.md)
+  - [Comprix v1.6.0 — MCP latency baseline](./archive/comprix-latency.md)
+  - [Comprix v1.6.0 — launch profile](./archive/comprix-launch-profile.md)
 
 # Architecture Decision Records (ADRs)
 

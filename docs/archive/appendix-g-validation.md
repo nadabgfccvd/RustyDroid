@@ -1,8 +1,10 @@
+> **ARQUIVADO em 2026-12-27: Validação de 2026-10-14 do branch original do Apêndice G. Números antigos, antes da integração.** Vigente: [Appendix G integration (2026-10-20)](./appendix-g-integration.md) e [engine-registry](../engine-registry.md).
+
 # Validação do Apêndice G — 2026-10-14
 
 > **Histórico:** os números abaixo pertencem ao branch original em 2026-10-14,
 > antes da integração com native/JIT e os defaults atuais. Não são o resultado
-> do gate integrado de 2026-10-20; veja o [relatório integrado de 2026-10-20](appendix-g-integration.md).
+> do gate integrado de 2026-10-20; veja o [relatório integrado de 2026-10-20](./appendix-g-integration.md).
 
 ## Escopo
 
@@ -60,5 +62,5 @@ acrescentaram **31 testes automatizados** ao baseline.
 - Este relatório registra testes **locais**. Execução dos jobs GitHub Actions e
   revisão humana do PR são verificações separadas; nenhum merge automático.
 
-Referências: [registro gerado](engine-registry.md),
-[ADR 003](adr/003-appendix-g-engine-registry.md), [ROADMAP](ROADMAP.md).
+Referências: [registro gerado](../engine-registry.md),
+[ADR 003](../adr/003-appendix-g-engine-registry.md), [ROADMAP](../ROADMAP.md).

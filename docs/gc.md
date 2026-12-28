@@ -83,7 +83,7 @@ Regression tests cover old-to-young fields/arrays/host lists, one Java call
 allocating roughly a GiB under a 4 MiB heap budget, guest-returned host
 references, weak keys and an above-watermark pinned heap that must not enter a
 collection storm. Real-APK runs and their limitations are recorded in
-[Comprix end-to-end notes](comprix-e2e.md).
+[Comprix end-to-end notes](./archive/comprix-e2e.md).
 
 ## Medidas de memória (2026-11-03, ADR 028)
 

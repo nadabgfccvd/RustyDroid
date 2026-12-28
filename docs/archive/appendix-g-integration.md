@@ -1,3 +1,5 @@
+> **ARQUIVADO em 2026-12-27: Checkpoint histórico de 2026-10-20 da integração do Apêndice G. Não descreve o `main` atual.** Vigente: [Índice de engines](../engine-registry.md), [ADR 003](../adr/003-appendix-g-engine-registry.md) e [ROADMAP](../ROADMAP.md).
+
 # Appendix G integration validation — 2026-10-20
 
 ## Scope and provenance
@@ -8,7 +10,7 @@ AI-assisted conflict resolution and integration of `feat/appendix-g-registry-202
 
 Local integration branch: `feat/appendix-g-integration-20261020`.
 This report records **local validation**, not new-head GitHub CI or human approval.
-The older [2026-10-14 report](appendix-g-validation.md) is historical and its
+The older [2026-10-14 report](./appendix-g-validation.md) is historical and its
 416-test count is not the current integrated result.
 
 ## Problems resolved

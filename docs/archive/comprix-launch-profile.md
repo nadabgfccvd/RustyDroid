@@ -1,6 +1,8 @@
+> **ARQUIVADO em 2026-12-27: Perfil de lançamento de 2026-11-05 em uma máquina específica. Complementa a medição de latência arquivada.** Vigente: [`target-apps.md`](../target-apps.md) para o status vigente.
+
 # Comprix v1.6.0: perfil do lançamento (2026-11-05)
 
-Complemento de `docs/comprix-latency.md` (PR #553). Aqui fica a análise do
+Complemento de `comprix-latency.md` (PR #553). Aqui fica a análise do
 lançamento (`launch`, observe desligado), que está em ~640 ms contra a meta de 450 ms.
 
 ## Condições
